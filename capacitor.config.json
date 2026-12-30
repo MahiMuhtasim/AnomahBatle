@@ -1,0 +1,12 @@
+{
+  "appId": "com.mahimuhtasim.anomahwar",
+  "appName": "Anomah War",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#111613"
+  }
+}
