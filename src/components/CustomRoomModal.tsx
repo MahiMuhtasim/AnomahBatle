@@ -59,10 +59,17 @@ export function CustomRoomModal({
 
   const [joinCode, setJoinCode] = useState(initialJoinCode);
   const [joinPass, setJoinPass] = useState('');
+  const [serverAddr, setServerAddr] = useState('');
+  const [p2pInviteToken, setP2pInviteToken] = useState('');
+  const [p2pAnswerInput, setP2pAnswerInput] = useState('');
+  const [p2pOfferInput, setP2pOfferInput] = useState('');
+  const [p2pAnswerOut, setP2pAnswerOut] = useState('');
+  const [p2pStatus, setP2pStatus] = useState<string | null>(null);
   const [roomsList, setRoomsList] = useState<RoomSummary[]>([]);
   const [lanUrls, setLanUrls] = useState<string[]>([]);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
+  const [copiedP2p, setCopiedP2p] = useState(false);
   const [chatInput, setChatInput] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -110,6 +117,9 @@ export function CustomRoomModal({
 
   const handleCreate = async () => {
     onClearError();
+    setP2pStatus(null);
+    setP2pInviteToken('');
+    setP2pAnswerInput('');
     setBusy(true);
     try {
       await mp.createRoom({
@@ -121,6 +131,7 @@ export function CustomRoomModal({
         includeBots: createBots,
         targetKills: createTarget,
         maxPlayers: 12,
+        serverAddr: serverAddr.trim() || undefined,
       });
     } finally {
       setBusy(false);
@@ -138,22 +149,84 @@ export function CustomRoomModal({
         code: targetCode,
         password: joinPass.trim() || undefined,
         characterId,
+        serverAddr: serverAddr.trim() || undefined,
       });
     } finally {
       setBusy(false);
     }
   };
 
-  const handleCopyLink = async () => {
-    if (!room) return;
-    const url = `${window.location.origin}/?room=${room.code}`;
+  const handleGenerateP2pInvite = async () => {
+    onClearError();
+    setP2pStatus(null);
+    setBusy(true);
     try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      const token = await mp.createOfflineInvite();
+      setP2pInviteToken(token);
+      setP2pStatus('ইনভাইট কোড তৈরি হয়েছে! এটি কপি করে বন্ধুর ফোনে দিন।');
+    } catch (err) {
+      setP2pStatus(err instanceof Error ? err.message : 'ইনভাইট কোড তৈরি করা যায়নি।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAcceptP2pOffer = async () => {
+    if (!p2pOfferInput.trim()) return;
+    onClearError();
+    setP2pStatus(null);
+    setBusy(true);
+    try {
+      const reply = await mp.acceptOfflineInvite(p2pOfferInput.trim(), {
+        name: playerName.trim() || 'বন্ধু',
+        characterId,
+        password: joinPass.trim() || undefined,
+      });
+      setP2pAnswerOut(reply);
+      setP2pStatus('Reply কোড (AW2) তৈরি হয়েছে! এটি কপি করে হোস্টের ফোনে দিলে রুম চালু হয়ে যাবে।');
+    } catch (err) {
+      setP2pStatus(err instanceof Error ? err.message : 'অফলাইন কোডটি সঠিক নয়।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConnectP2pAnswer = async () => {
+    if (!p2pAnswerInput.trim()) return;
+    onClearError();
+    setP2pStatus(null);
+    setBusy(true);
+    try {
+      await mp.completeOfflineInvite(p2pAnswerInput.trim());
+      setP2pInviteToken('');
+      setP2pAnswerInput('');
+      setP2pStatus('বন্ধু অফলাইনে সফলভাবে রুমে যুক্ত হয়েছেন!');
+    } catch (err) {
+      setP2pStatus(err instanceof Error ? err.message : 'Reply কোডটি যুক্ত করা যায়নি।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyText = async (text: string, isP2p = false) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (isP2p) {
+        setCopiedP2p(true);
+        setTimeout(() => setCopiedP2p(false), 1800);
+      } else {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1800);
+      }
     } catch {
       // ignore
     }
+  };
+
+  const handleCopyLink = async () => {
+    if (!room) return;
+    const url = `${window.location.origin}/?room=${room.code}`;
+    await copyText(url, false);
   };
 
   const isHost = Boolean(room && playerId && room.hostId === playerId);
@@ -227,6 +300,11 @@ export function CustomRoomModal({
             <span className="font-display text-sm font-bold">
               কাস্টম রুম · ২ দল (রিয়েল মানুষ PvP)
             </span>
+            {room && mp.isOfflineMode && (
+              <span className="px-1.5 py-0.5 rounded bg-[#2a6b43]/60 border border-[#5ce08d]/40 text-[#9df0ba] text-[10px] font-semibold">
+                অফলাইন / হটস্পট হোস্ট
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -404,6 +482,65 @@ export function CustomRoomModal({
                   </button>
                 </form>
               </div>
+
+              {/* Offline Hotspot / Wi-Fi Peer-to-Peer Invite Panel (works inside APK without internet!) */}
+              {mp.isOfflineMode && isHost && (
+                <div className="rounded border border-[#5ce08d]/30 bg-[#12261c]/80 p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-bold text-[#8ef0b2]">
+                      হটস্পট / অফলাইন বন্ধু যুক্ত করুন (ইন্টারনেট ছাড়াই P2P)
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleGenerateP2pInvite}
+                      className="px-2.5 py-1 rounded bg-[#2a6b43] hover:bg-[#358554] text-white text-[10px] font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      ১. ইনভাইট কোড (AW1) তৈরি করুন
+                    </button>
+                  </div>
+
+                  {p2pStatus && (
+                    <div className="text-[10px] text-[#ffd58a]">{p2pStatus}</div>
+                  )}
+
+                  {p2pInviteToken && (
+                    <div className="space-y-1.5">
+                      <div className="flex gap-1.5">
+                        <input
+                          readOnly
+                          value={p2pInviteToken}
+                          className="flex-1 bg-black/45 border border-white/15 rounded px-2 py-1 text-[10px] text-[#a8f0c0] font-mono outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => copyText(p2pInviteToken, true)}
+                          className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          {copiedP2p ? <Check className="w-3 h-3 text-[#5ce08d]" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedP2p ? 'কপি' : 'কপি AW1'}</span>
+                        </button>
+                      </div>
+                      <div className="flex gap-1.5">
+                        <input
+                          value={p2pAnswerInput}
+                          onChange={(e) => setP2pAnswerInput(e.target.value)}
+                          placeholder="২. বন্ধুর পাঠানো Reply কোড (AW2:...) এখানে পেস্ট করুন..."
+                          className="flex-1 bg-[#1b221e] border border-white/15 rounded px-2 py-1 text-[10px] outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy || !p2pAnswerInput.trim()}
+                          onClick={handleConnectP2pAnswer}
+                          className="px-2.5 py-1 rounded bg-[#d98a2b] hover:bg-[#e59a3e] text-[#111613] font-bold text-[10px] cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          কানেক্ট করুন
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             // ===== CREATE / JOIN TABS =====
@@ -508,7 +645,7 @@ export function CustomRoomModal({
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-2.5 rounded bg-white/5 border border-white/10">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 rounded bg-white/5 border border-white/10">
                     <input
                       value={joinCode}
                       onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8))}
@@ -522,6 +659,12 @@ export function CustomRoomModal({
                       placeholder="পাসওয়ার্ড (যদি থাকে)"
                       className="bg-[#1b221e] border border-white/15 rounded px-2 py-1.5 text-xs outline-none"
                     />
+                    <input
+                      value={serverAddr}
+                      onChange={(e) => setServerAddr(e.target.value)}
+                      placeholder="ঐচ্ছিক: হটস্পট সার্ভার IP (যেমন: 192.168.43.1:3000)"
+                      className="bg-[#1b221e] border border-white/15 rounded px-2 py-1.5 text-[11px] outline-none"
+                    />
                     <button
                       type="button"
                       disabled={busy || !joinCode.trim()}
@@ -530,6 +673,49 @@ export function CustomRoomModal({
                     >
                       {busy ? 'যোগ দিচ্ছে...' : 'রুমে প্রবেশ করুন'}
                     </button>
+                  </div>
+
+                  {/* Offline / Hotspot P2P Join Box (works inside APK with ZERO server!) */}
+                  <div className="rounded border border-[#5ce08d]/30 bg-[#12261c]/80 p-2.5 space-y-2">
+                    <div className="text-[11px] font-bold text-[#8ef0b2]">
+                      অফলাইন / হটস্পট P2P কোড দিয়ে যোগ দিন (সার্ভার ছাড়াই)
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        value={p2pOfferInput}
+                        onChange={(e) => setP2pOfferInput(e.target.value)}
+                        placeholder="হোস্টের দেওয়া AW1:... কোড এখানে পেস্ট করুন"
+                        className="flex-1 bg-[#1b221e] border border-white/15 rounded px-2 py-1.5 text-[10px] outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy || !p2pOfferInput.trim()}
+                        onClick={handleAcceptP2pOffer}
+                        className="px-2.5 py-1.5 rounded bg-[#2a6b43] hover:bg-[#358554] text-white font-bold text-[10px] cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        Reply তৈরি করুন
+                      </button>
+                    </div>
+                    {p2pStatus && (
+                      <div className="text-[10px] text-[#ffd58a]">{p2pStatus}</div>
+                    )}
+                    {p2pAnswerOut && (
+                      <div className="flex gap-1.5">
+                        <input
+                          readOnly
+                          value={p2pAnswerOut}
+                          className="flex-1 bg-black/45 border border-white/15 rounded px-2 py-1 text-[10px] text-[#a8f0c0] font-mono outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => copyText(p2pAnswerOut, true)}
+                          className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          {copiedP2p ? <Check className="w-3 h-3 text-[#5ce08d]" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedP2p ? 'কপি' : 'কপি AW2'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="rounded border border-white/10 bg-black/30 p-2 space-y-1.5">
@@ -585,7 +771,7 @@ export function CustomRoomModal({
                 <Wifi className="w-4 h-4 text-[#6fb3ff] shrink-0 mt-0.5" />
                 <div className="space-y-0.5">
                   <div>
-                    <strong>একই Wi-Fi বা হটস্পট / রুম পাসওয়ার্ড:</strong> রুম তৈরি করে লিঙ্ক বা QR কোড বন্ধুদের দিন — তারা সরাসরি রিয়েল মানুষ হিসেবে আপনার বিরুদ্ধে বা আপনার দলে খেলতে পারবে!
+                    <strong>Bluetooth Tethering / হটস্পট / মোবাইল ডেটা (০ বট):</strong> ইন্টারনেট ছাড়া শুধু <strong>Bluetooth Tethering</strong> বা <strong>হটস্পট</strong> চালু করে, অথবা শুধু <strong>মোবাইল ডেটায়</strong> P2P কোড (AW1/AW2) দিয়ে শুধু মানুষ বনাম মানুষ কাস্টম ম্যাচ খেলা যাবে!
                     {lanUrls.length > 0 && (
                       <span className="ml-1 text-[#ffd58a]">(LAN: {lanUrls[0]})</span>
                     )}
