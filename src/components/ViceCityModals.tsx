@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   Building2,
@@ -84,6 +84,24 @@ export function ViceCityModals({
 
   const parsedAmt = Math.max(0, Math.round(Number(amountInput) || 0));
 
+  const closeCurrentModal = () => {
+    setAtmUnlocked(false);
+    setAtmPin('');
+    onCloseModal();
+  };
+
+  useEffect(() => {
+    if (!snap.activeModal && !snap.phoneOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (snap.activeModal) closeCurrentModal();
+        else if (snap.phoneOpen) onClosePhone();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   return (
     <>
       {/* 1. Maternity Hospital Cutscene Caption Bar */}
@@ -113,49 +131,52 @@ export function ViceCityModals({
 
       {/* 2. Contextual Modals (Bank, ATM, Safe, Mobile Shop, Gun Shop, Hospital Reception) */}
       {snap.activeModal && (
-        <div className="absolute inset-0 z-40 flex items-center justify-center p-3 bg-black/60 backdrop-blur-xs pointer-events-auto">
-          <div className="w-full max-w-lg max-h-[86dvh] overflow-y-auto bg-[#121714] border border-white/15 rounded-xl shadow-2xl text-[#edf0ec]">
-            {/* Modal Header */}
-            <div className="sticky top-0 z-10 flex items-center justify-between px-4 py-3 bg-[#161e19] border-b border-white/10">
-              <div className="flex items-center gap-2 font-semibold text-sm">
-                {snap.activeModal === 'bank_account' && <><Building2 className="w-4 h-4 text-amber-400" /><span>কেন্দ্রীয় ব্যাংক — অফিসার ডেস্ক</span></>}
-                {snap.activeModal === 'atm' && <><CreditCard className="w-4 h-4 text-sky-400" /><span>এটিএম বুথ (PIN কিপ্যাড)</span></>}
-                {snap.activeModal === 'safehouse_safe' && <><Vault className="w-4 h-4 text-emerald-400" /><span>বাড়ির নিরাপদ সিন্দুক</span></>}
-                {snap.activeModal === 'mobile_shop' && <><Smartphone className="w-4 h-4 text-cyan-400" /><span>গ্যাজেট ও মোবাইল শপ</span></>}
-                {snap.activeModal === 'gun_shop' && <><Crosshair className="w-4 h-4 text-amber-500" /><span>রয়্যাল আর্মারি ও গান শপ</span></>}
-                {snap.activeModal === 'hospital_reception' && <><HeartPulse className="w-4 h-4 text-rose-400" /><span>ভাইস সিটি মেমোরিয়াল হাসপাতাল</span></>}
+        <div
+          className="absolute inset-0 z-40 flex items-center justify-center p-2.5 bg-black/68 backdrop-blur-xs pointer-events-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeCurrentModal();
+          }}
+        >
+          <div className="w-full max-w-lg max-h-[92%] flex flex-col overflow-hidden bg-[#121714] border border-white/15 rounded-xl shadow-2xl text-[#edf0ec]">
+            {/* Fixed Non-Scrolling Modal Header with prominent Close button */}
+            <div className="shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#161e19] border-b border-white/12">
+              <div className="flex items-center gap-2 font-semibold text-xs sm:text-sm min-w-0 truncate">
+                {snap.activeModal === 'bank_account' && <><Building2 className="w-4 h-4 text-amber-400 shrink-0" /><span className="truncate">কেন্দ্রীয় ব্যাংক — অফিসার ডেস্ক</span></>}
+                {snap.activeModal === 'atm' && <><CreditCard className="w-4 h-4 text-sky-400 shrink-0" /><span className="truncate">এটিএম বুথ (PIN কিপ্যাড)</span></>}
+                {snap.activeModal === 'safehouse_safe' && <><Vault className="w-4 h-4 text-emerald-400 shrink-0" /><span className="truncate">বাড়ির নিরাপদ সিন্দুক</span></>}
+                {snap.activeModal === 'mobile_shop' && <><Smartphone className="w-4 h-4 text-cyan-400 shrink-0" /><span className="truncate">গ্যাজেট ও মোবাইল শপ</span></>}
+                {snap.activeModal === 'gun_shop' && <><Crosshair className="w-4 h-4 text-amber-500 shrink-0" /><span className="truncate">রয়্যাল আর্মারি ও গান শপ</span></>}
+                {snap.activeModal === 'hospital_reception' && <><HeartPulse className="w-4 h-4 text-rose-400 shrink-0" /><span className="truncate">ভাইস সিটি মেমোরিয়াল হাসপাতাল</span></>}
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setAtmUnlocked(false);
-                  setAtmPin('');
-                  onCloseModal();
-                }}
-                className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 cursor-pointer"
+                onClick={closeCurrentModal}
+                className="shrink-0 flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600/85 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
                 aria-label="বন্ধ করুন"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
+                <span>বন্ধ</span>
               </button>
             </div>
 
-            {/* Balance summary strip */}
-            <div className="grid grid-cols-3 gap-2 px-4 py-2.5 bg-black/25 border-b border-white/10 text-[11px]">
+            {/* Fixed Balance summary strip */}
+            <div className="shrink-0 grid grid-cols-3 gap-2 px-3.5 py-2 bg-black/30 border-b border-white/10 text-[10px] sm:text-[11px]">
               <div>
-                <div className="text-[#98a69e]">পকেট (সর্বোচ্চ {formatTaka(pocketCap)})</div>
+                <div className="text-[#98a69e] truncate">পকেট (সর্বোচ্চ {formatTaka(pocketCap)})</div>
                 <div className="font-bold text-amber-300">{formatTaka(pocket)}</div>
               </div>
               <div>
-                <div className="text-[#98a69e]">ব্যাংক ব্যালেন্স</div>
+                <div className="text-[#98a69e] truncate">ব্যাংক ব্যালেন্স</div>
                 <div className="font-bold text-sky-300">{snap.bankOpened ? formatTaka(bankBal) : 'অ্যাকাউন্ট নেই'}</div>
               </div>
               <div>
-                <div className="text-[#98a69e]">সিন্দুক</div>
+                <div className="text-[#98a69e] truncate">সিন্দুক</div>
                 <div className="font-bold text-emerald-300">{formatTaka(safeCash)}</div>
               </div>
             </div>
 
-            <div className="p-4 space-y-3 text-xs">
+            {/* Scrollable Body only */}
+            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5 text-xs">
               {/* BANK ACCOUNT FORM */}
               {snap.activeModal === 'bank_account' && !snap.bankOpened && (
                 <div className="space-y-3">
@@ -455,20 +476,25 @@ export function ViceCityModals({
         </div>
       )}
 
-      {/* 3. In-Game Smartphone Overlay */}
+      {/* 3. In-Game Smartphone Overlay (Sized safely for rotated mobile landscape!) */}
       {snap.phoneOpen && (
-        <div className="absolute right-3 bottom-16 z-40 w-[278px] bg-[#0e1318]/95 border border-white/20 rounded-2xl shadow-2xl overflow-hidden text-[#edf0ec] pointer-events-auto">
-          <div className="flex items-center justify-between px-3 py-2 bg-[#161e26] border-b border-white/10">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-300">
-              <Smartphone className="w-3.5 h-3.5" />
-              <span>{PHONE_CATALOG.find((p) => p.tier === snap.ownedPhoneTier)?.name ?? 'স্মার্টফোন'}</span>
+        <div className="absolute right-2.5 bottom-2.5 z-40 w-[274px] max-h-[92%] flex flex-col bg-[#0e1318]/96 border border-white/20 rounded-2xl shadow-2xl overflow-hidden text-[#edf0ec] pointer-events-auto">
+          <div className="shrink-0 flex items-center justify-between px-3 py-2 bg-[#161e26] border-b border-white/10">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-300 truncate">
+              <Smartphone className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{PHONE_CATALOG.find((p) => p.tier === snap.ownedPhoneTier)?.name ?? 'স্মার্টফোন'}</span>
             </div>
-            <button type="button" onClick={onClosePhone} className="p-1 rounded bg-white/10 hover:bg-white/20 cursor-pointer">
-              <X className="w-3.5 h-3.5" />
+            <button
+              type="button"
+              onClick={onClosePhone}
+              className="shrink-0 flex items-center gap-1 px-2 py-0.5 rounded bg-rose-600/80 hover:bg-rose-500 text-[10px] font-bold cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+              <span>বন্ধ</span>
             </button>
           </div>
 
-          <div className="p-3 space-y-2.5 max-h-[340px] overflow-y-auto text-[11px]">
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5 text-[11px]">
             {phoneTab === 'dial' && (
               <div className="space-y-2">
                 <div className="text-[#9fb0bc]">জরুরি ও সেবা নম্বর — ট্যাপ করে কল করুন</div>

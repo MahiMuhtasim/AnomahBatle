@@ -4,6 +4,7 @@ import { CustomRoomModal } from './components/CustomRoomModal';
 import { GameHud } from './components/GameHud';
 import { HudCustomizer } from './components/HudCustomizer';
 import { SettingsModal } from './components/SettingsModal';
+import { SplashScreen } from './components/SplashScreen';
 import { TopBar } from './components/TopBar';
 import { ViceCityModals } from './components/ViceCityModals';
 import { DEFAULT_HUD_LAYOUT, DEFAULT_SETTINGS } from './game/constants';
@@ -76,6 +77,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [customRoomOpen, setCustomRoomOpen] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
   const [mpRoom, setMpRoom] = useState<RoomState | null>(null);
   const [mpPlayerId, setMpPlayerId] = useState<string | null>(null);
   const [mpError, setMpError] = useState<string | null>(null);
@@ -455,6 +457,13 @@ export default function App() {
             initialJoinCode={initialRoomCode}
             errorMsg={mpError}
             onClearError={() => setMpError(null)}
+          />
+        )}
+
+        {showSplash && (
+          <SplashScreen
+            ready={Boolean(snap) || contextLost}
+            onFinish={() => setShowSplash(false)}
           />
         )}
       </main>

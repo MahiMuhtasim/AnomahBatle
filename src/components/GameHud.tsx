@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Banknote,
   Car,
+  Check,
   ChevronDown,
   ChevronUp,
   Crosshair,
@@ -19,9 +20,11 @@ import {
   Map as MapIcon,
   MapPin,
   Maximize2,
+  Menu,
   Mic,
   MicOff,
   Package,
+  Play,
   RotateCcw,
   RotateCw,
   Shield,
@@ -55,6 +58,7 @@ import {
   TouchInput,
   WeaponId,
 } from '../game/types';
+import logoImg from '../assets/images/anomah_logo_1798734345961.jpg';
 import { Minimap } from './Minimap';
 
 interface GameHudProps {
@@ -158,6 +162,7 @@ export function GameHud({
 
   const [adsLocked, setAdsLocked] = useState(false);
   const [hideSubtitles, setHideSubtitles] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   // Smooth zero-rerender Joystick update using Pointer Events (works on Touch AND Mouse!)
   const updateJoystickAt = (clientX: number, clientY: number) => {
@@ -333,11 +338,15 @@ export function GameHud({
     );
   }
 
-  // FULL-SCREEN HORIZONTAL LANDSCAPE LOBBY (Side-docked wings, open center 3D hero stage!)
+  // CLEAN, UNOBSTRUCTED LANDSCAPE LOBBY + SEPARATE MENU SELECTION WINDOW
   if (snap.phase === 'lobby') {
     const activeMap = MAPS[snap.mapId];
+    const modeLabel =
+      snap.mode === 'solo' ? 'সোলো' : snap.mode === 'duo' ? 'ডুয়ো' : 'স্কোয়াড';
+    const botLabel = snap.botCount === 0 ? 'একা (০ বট)' : `${snap.botCount} বট`;
+
     return (
-      <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-2.5 md:p-3.5 select-none">
+      <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-2.5 md:p-4 select-none">
         {/* Interactive center drag zone to spin lobby hero camera */}
         <div
           className="pointer-events-auto absolute inset-0 z-0 touch-none cursor-grab active:cursor-grabbing"
@@ -349,19 +358,18 @@ export function GameHud({
 
         {/* Slim Top Lobby Bar */}
         <div className="relative z-10 flex items-center justify-between gap-2">
-          <div className="pointer-events-auto bg-[#111613]/90 border border-white/15 rounded-md px-2.5 py-1 flex items-center gap-2">
-            <div
-              className="w-7 h-7 rounded border border-[#d98a2b]/70 flex items-center justify-center font-display text-[11px] font-bold text-[#edf0ec]"
-              style={{ backgroundColor: CHARACTERS[characterId].swatchHex }}
-            >
-              AW
-            </div>
-            <div>
-              <div className="font-display text-xs md:text-sm font-bold text-[#edf0ec] leading-none">
+          <div className="pointer-events-auto bg-[#111613]/88 border border-[#d98a2b]/40 rounded-lg px-2.5 py-1.5 flex items-center gap-2.5 shadow-lg">
+            <img
+              src={logoImg}
+              alt={GAME_TITLE}
+              className="w-8 h-8 md:w-9 md:h-9 rounded-md object-cover border border-[#d98a2b]/60 shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="font-display text-xs md:text-sm font-bold text-[#edf0ec] leading-none tracking-wide">
                 {GAME_TITLE}
               </div>
-              <div className="text-[10px] text-[#d98a2b] leading-tight">
-                {GAME_CREATOR}
+              <div className="text-[10px] text-[#d98a2b] leading-tight mt-0.5 truncate">
+                Built by {GAME_CREATOR}
               </div>
             </div>
           </div>
@@ -369,39 +377,34 @@ export function GameHud({
           <div className="pointer-events-auto flex items-center gap-1.5">
             <button
               type="button"
+              onClick={() => setMenuOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold bg-[#1a221d]/95 hover:bg-[#243028] border border-[#d98a2b]/75 rounded-lg text-[#f4c06c] cursor-pointer whitespace-nowrap shadow-md"
+            >
+              <Menu className="w-3.5 h-3.5" />
+              <span>মেনু</span>
+            </button>
+            <button
+              type="button"
               onClick={onOpenCustomRoom}
-              className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-[#2a5c8a] hover:bg-[#3470a6] border border-[#6fb3ff]/70 rounded-md text-white cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold bg-[#2a5c8a]/95 hover:bg-[#3470a6] border border-[#6fb3ff]/70 rounded-lg text-white cursor-pointer whitespace-nowrap"
             >
               <Users className="w-3.5 h-3.5" />
-              <span>কাস্টম ২-দল</span>
-            </button>
-            <button
-              type="button"
-              onClick={onOpenBlueprint}
-              className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#111613]/90 hover:bg-[#1a221d] border border-[#4b8bbe]/50 rounded-md text-[#8ec8f0] cursor-pointer whitespace-nowrap"
-            >
-              <MapIcon className="w-3.5 h-3.5" />
-              <span>ব্লুপ্রিন্ট</span>
-            </button>
-            <button
-              type="button"
-              onClick={onOpenHudCustomizer}
-              className="px-2.5 py-1 text-[11px] font-semibold bg-[#111613]/90 hover:bg-[#1a221d] border border-white/15 rounded-md text-[#edf0ec] cursor-pointer whitespace-nowrap"
-            >
-              বাটন HUD
+              <span className="hidden sm:inline">২-দল PvP</span>
+              <span className="sm:hidden">PvP</span>
             </button>
             <button
               type="button"
               onClick={onOpenSettings}
-              className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#111613]/90 hover:bg-[#1a221d] border border-white/15 rounded-md text-[#edf0ec] cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-[#111613]/90 hover:bg-[#1a221d] border border-white/15 rounded-lg text-[#edf0ec] cursor-pointer whitespace-nowrap"
+              title="সেটিংস"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-[#d98a2b]" />
-              <span>সেটিংস</span>
+              <span className="hidden sm:inline">সেটিংস</span>
             </button>
             <button
               type="button"
               onClick={onRequestLandscape}
-              className="p-1.5 bg-[#111613]/90 hover:bg-[#1a221d] border border-white/15 rounded-md text-[#4b8bbe] cursor-pointer"
+              className="p-1.5 bg-[#111613]/90 hover:bg-[#1a221d] border border-white/15 rounded-lg text-[#6fb3ff] cursor-pointer"
               title="ফুলস্ক্রিন পাতালি মোড"
               aria-label="ফুলস্ক্রিন পাতালি"
             >
@@ -410,7 +413,7 @@ export function GameHud({
             <button
               type="button"
               onClick={onToggleMute}
-              className="p-1.5 bg-[#111613]/90 hover:bg-[#1a221d] border border-white/15 rounded-md text-[#edf0ec] cursor-pointer"
+              className="p-1.5 bg-[#111613]/90 hover:bg-[#1a221d] border border-white/15 rounded-lg text-[#edf0ec] cursor-pointer"
               aria-label="অডিও টগল"
             >
               {snap.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
@@ -418,141 +421,288 @@ export function GameHud({
           </div>
         </div>
 
-        {/* Side-Docked Horizontal Lobby Body (Left: Character Dock | Center: Open 3D Squad | Right: Mode + Map + START) */}
-        <div className="relative z-10 flex-1 flex items-end justify-between gap-2 pt-2">
-          {/* Left Dock: Character Selector */}
-          <div className="pointer-events-auto w-[140px] md:w-[172px] bg-[#111613]/88 border border-white/15 rounded-md p-2 space-y-1.5">
-            <div className="text-[10px] font-semibold text-[#d98a2b] px-0.5">
-              ক্যারেক্টার
-            </div>
-            <div className="space-y-1">
-              {CHARACTER_ORDER.map((cid) => {
-                const ch = CHARACTERS[cid];
-                const active = characterId === cid;
-                return (
-                  <button
-                    key={cid}
-                    type="button"
-                    onClick={() => onSetCharacter(cid)}
-                    className={`w-full px-2 py-1.5 rounded border text-left cursor-pointer flex items-center gap-2 transition-colors ${
-                      active
-                        ? 'border-[#d98a2b] bg-[#d98a2b]/22 text-white'
-                        : 'border-white/10 bg-white/5 text-[#b7c0ba] hover:text-white'
-                    }`}
-                  >
-                    <span
-                      className="w-3.5 h-3.5 rounded-sm border border-white/35 shrink-0"
-                      style={{ backgroundColor: ch.swatchHex }}
-                    />
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-semibold leading-tight truncate">{ch.name}</div>
-                      <div className="text-[9px] opacity-75 truncate">{ch.role}</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Subtle center bottom hint */}
-          <div className="hidden sm:block pointer-events-none px-2.5 py-1 rounded bg-black/45 border border-white/10 text-[10px] text-[#c0c8c2]">
-            {CHARACTERS[characterId].name} · {CHARACTERS[characterId].role} · টেনে ঘোরান
-          </div>
-
-          {/* Right Dock: Mode + Bots + Maps + Big Start Button */}
-          <div className="pointer-events-auto w-[238px] md:w-[290px] bg-[#111613]/90 border border-white/15 rounded-md p-2.5 space-y-2">
-            {/* Mode */}
-            <div className="flex items-center gap-1.5">
-              <Users className="w-3.5 h-3.5 text-[#4b8bbe] shrink-0" />
-              <div className="flex-1 grid grid-cols-3 gap-1 p-0.5 bg-black/35 rounded border border-white/10">
-                {(['solo', 'duo', 'squad'] as GameMode[]).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => onSetMode(m)}
-                    className={`py-1 text-[10px] font-bold rounded cursor-pointer ${
-                      snap.mode === m ? 'bg-[#d98a2b] text-[#111613]' : 'text-[#c7cfc9] hover:text-white'
-                    }`}
-                  >
-                    {m === 'solo' ? 'সোলো' : m === 'duo' ? 'ডুয়ো' : 'স্কোয়াড'}
-                  </button>
-                ))}
+        {/* Clean Uncluttered Bottom Bar */}
+        <div className="relative z-10 flex items-end justify-between gap-3">
+          {/* Clickable Summary Chip → opens Menu Window */}
+          <button
+            type="button"
+            onClick={() => setMenuOpen(true)}
+            className="pointer-events-auto flex items-center gap-2.5 bg-[#111613]/88 hover:bg-[#1a221d]/95 border border-white/20 hover:border-[#d98a2b]/65 rounded-lg px-3 py-2 text-left cursor-pointer transition-colors shadow-lg max-w-[60%]"
+          >
+            <span
+              className="w-4 h-4 rounded-sm border border-white/40 shrink-0"
+              style={{ backgroundColor: CHARACTERS[characterId].swatchHex }}
+            />
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold text-[#edf0ec] truncate">
+                {activeMap.name} · {modeLabel}
+              </div>
+              <div className="text-[10px] text-[#b8c4bc] truncate">
+                {CHARACTERS[characterId].name} · {botLabel} · <span className="text-[#d98a2b]">বদলাতে ট্যাপ করুন</span>
               </div>
             </div>
+          </button>
 
-            {/* Bot count (0 = Solo free explore, up to 30 bots!) + Touch toggle */}
-            <div className="flex items-center gap-2 text-[10px] tabular-nums">
-              <span className="text-[#a3aca6] shrink-0">
-                {snap.botCount === 0 ? 'বট: ০ (একা)' : `বট: ${snap.botCount}`}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={30}
-                step={1}
-                value={snap.botCount}
-                onChange={(e) => onSetBotCount(Number(e.target.value))}
-                className="flex-1 accent-[#d98a2b] cursor-pointer"
-              />
-              <button
-                type="button"
-                onClick={onToggleTouch}
-                className={`px-2 py-0.5 rounded border text-[10px] cursor-pointer shrink-0 flex items-center gap-1 ${
-                  touchEnabled ? 'bg-[#4b8bbe]/30 border-[#4b8bbe]/70 text-white' : 'bg-white/5 border-white/12 text-[#b7c0ba]'
-                }`}
-              >
-                <Smartphone className="w-3 h-3" />
-                <span>টাচ</span>
-              </button>
-            </div>
-
-            {/* Maps */}
-            <div>
-              <div className="flex items-center gap-1 text-[10px] text-[#a3aca6] mb-1">
-                <MapPin className="w-3 h-3 text-[#d98a2b]" />
-                <span>ম্যাপ নির্বাচন</span>
-              </div>
-              <div className="grid grid-cols-2 gap-1">
-                {MAP_ORDER.map((mid) => {
-                  const m = MAPS[mid];
-                  const active = snap.mapId === mid;
-                  return (
-                    <button
-                      key={mid}
-                      type="button"
-                      onClick={() => onSetMap(mid)}
-                      className={`text-left px-2 py-1.5 rounded border cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-[#d98a2b]/22 border-[#d98a2b] text-[#edf0ec]'
-                          : 'bg-white/5 border-white/10 text-[#b7c0ba] hover:text-white'
-                      }`}
-                    >
-                      <div className="font-display text-[10px] font-bold leading-tight truncate">{m.name}</div>
-                      <div className="text-[8px] opacity-80 tabular-nums">{m.sizeLabel}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={onOpenCustomRoom}
-                className="px-2.5 py-2.5 font-display text-[11px] font-bold text-white bg-[#285a88] hover:bg-[#3370a8] border border-[#6fb3ff]/50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-              >
-                ২-দল PvP
-              </button>
-              <button
-                type="button"
-                onClick={onStartMatch}
-                className="flex-1 py-2.5 font-display text-sm md:text-base font-bold tracking-wide text-[#111613] bg-[#d98a2b] hover:bg-[#e59a3e] rounded-md transition-colors cursor-pointer"
-              >
-                START · {activeMap.name}
-              </button>
-            </div>
+          <div className="hidden md:block pointer-events-none px-2.5 py-1 rounded-md bg-black/40 border border-white/10 text-[10px] text-[#c0c8c2]">
+            ক্যারেক্টার ঘোরাতে ড্র্যাগ করুন
           </div>
+
+          {/* Primary Start Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setMenuOpen(false);
+              onStartMatch();
+            }}
+            className="pointer-events-auto flex items-center gap-2 px-6 md:px-8 py-2.5 md:py-3 font-display text-sm md:text-base font-bold tracking-wider text-[#111613] bg-[#d98a2b] hover:bg-[#e89d42] active:scale-[0.98] rounded-lg shadow-[0_6px_24px_rgba(217,138,43,0.38)] border border-[#f5c77e]/60 transition cursor-pointer whitespace-nowrap"
+          >
+            <Play className="w-4 h-4 fill-[#111613]" />
+            <span>START · শুরু করুন</span>
+          </button>
         </div>
+
+        {/* SEPARATE MENU SELECTION WINDOW (Mobile-landscape safe with max-h-[92%]) */}
+        {menuOpen && (
+          <div
+            className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center p-2.5 md:p-4 bg-black/75 backdrop-blur-sm"
+            onClick={() => setMenuOpen(false)}
+          >
+            <div
+              className="w-full max-w-2xl max-h-[92%] flex flex-col overflow-hidden bg-[#141a16] border border-[#d98a2b]/55 rounded-xl shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Fixed Header */}
+              <div className="shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#0f1411] border-b border-white/12">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={logoImg}
+                    alt={GAME_TITLE}
+                    className="w-8 h-8 rounded object-cover border border-[#d98a2b]/60 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <h2 className="font-display text-sm md:text-base font-bold text-[#edf0ec] leading-tight truncate">
+                      মেনু ও ম্যাচ নির্বাচন
+                    </h2>
+                    <p className="text-[10px] text-[#a3aca6] truncate">
+                      ম্যাপ, ক্যারেক্টার, মোড ও বট সংখ্যা বেছে লবিতে ফিরে যান
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen(false)}
+                  className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold bg-[#b33229] hover:bg-[#cc3c32] border border-red-300/40 rounded-md text-white cursor-pointer"
+                >
+                  <span>বন্ধ</span>
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* Scrollable Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-4">
+                {/* 1. Map Selection */}
+                <section>
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#d98a2b] mb-2">
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>ম্যাপ নির্বাচন</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {MAP_ORDER.map((mid) => {
+                      const m = MAPS[mid];
+                      const active = snap.mapId === mid;
+                      return (
+                        <button
+                          key={mid}
+                          type="button"
+                          onClick={() => onSetMap(mid)}
+                          className={`relative text-left px-3 py-2 rounded-lg border cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#d98a2b]/20 border-[#d98a2b] text-[#edf0ec]'
+                              : 'bg-white/5 border-white/10 text-[#b7c0ba] hover:text-white hover:border-white/25'
+                          }`}
+                        >
+                          {active && (
+                            <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-[#d98a2b] flex items-center justify-center">
+                              <Check className="w-2.5 h-2.5 text-[#111613] stroke-[3]" />
+                            </span>
+                          )}
+                          <div className="font-display text-xs font-bold leading-tight pr-5 truncate">
+                            {m.name}
+                          </div>
+                          <div className="text-[10px] opacity-80 tabular-nums mt-0.5">
+                            {m.sizeLabel}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* 2. Character Selection */}
+                <section>
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#d98a2b] mb-2">
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>ক্যারেক্টার নির্বাচন</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {CHARACTER_ORDER.map((cid) => {
+                      const ch = CHARACTERS[cid];
+                      const active = characterId === cid;
+                      return (
+                        <button
+                          key={cid}
+                          type="button"
+                          onClick={() => onSetCharacter(cid)}
+                          className={`relative px-2.5 py-2 rounded-lg border text-left cursor-pointer flex items-center gap-2 transition-colors ${
+                            active
+                              ? 'border-[#d98a2b] bg-[#d98a2b]/20 text-white'
+                              : 'border-white/10 bg-white/5 text-[#b7c0ba] hover:text-white hover:border-white/25'
+                          }`}
+                        >
+                          <span
+                            className="w-4 h-4 rounded border border-white/40 shrink-0"
+                            style={{ backgroundColor: ch.swatchHex }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold leading-tight truncate">
+                              {ch.name}
+                            </div>
+                            <div className="text-[9px] opacity-75 truncate">{ch.role}</div>
+                          </div>
+                          {active && (
+                            <Check className="w-3.5 h-3.5 text-[#d98a2b] shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* 3. Mode, Bot Count & Touch Controls */}
+                <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="bg-black/25 border border-white/10 rounded-lg p-2.5 space-y-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#8ec8f0]">
+                      <Users className="w-3.5 h-3.5" />
+                      <span>গেম মোড</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['solo', 'duo', 'squad'] as GameMode[]).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => onSetMode(m)}
+                          className={`py-1.5 text-[11px] font-bold rounded-md border cursor-pointer transition-colors ${
+                            snap.mode === m
+                              ? 'bg-[#d98a2b] border-[#f5c77e]/60 text-[#111613]'
+                              : 'bg-white/5 border-white/10 text-[#c7cfc9] hover:text-white'
+                          }`}
+                        >
+                          {m === 'solo' ? 'সোলো' : m === 'duo' ? 'ডুয়ো' : 'স্কোয়াড'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="bg-black/25 border border-white/10 rounded-lg p-2.5 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-bold">
+                      <span className="text-[#c7cfc9]">
+                        {snap.botCount === 0 ? 'বট সংখ্যা: ০ (একা)' : `বট সংখ্যা: ${snap.botCount}`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onToggleTouch}
+                        className={`px-2 py-0.5 rounded border text-[10px] cursor-pointer flex items-center gap-1 ${
+                          touchEnabled
+                            ? 'bg-[#4b8bbe]/30 border-[#4b8bbe]/70 text-white'
+                            : 'bg-white/5 border-white/15 text-[#b7c0ba]'
+                        }`}
+                      >
+                        <Smartphone className="w-3 h-3" />
+                        <span>টাচ: {touchEnabled ? 'চালু' : 'বন্ধ'}</span>
+                      </button>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={30}
+                      step={1}
+                      value={snap.botCount}
+                      onChange={(e) => onSetBotCount(Number(e.target.value))}
+                      className="w-full accent-[#d98a2b] cursor-pointer"
+                    />
+                  </div>
+                </section>
+
+                {/* 4. Quick Tools */}
+                <section>
+                  <div className="text-[11px] font-bold text-[#a3aca6] mb-2">
+                    অতিরিক্ত অপশন
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenHudCustomizer();
+                      }}
+                      className="px-2.5 py-2 text-[11px] font-semibold bg-white/5 hover:bg-white/12 border border-white/12 rounded-lg text-[#edf0ec] cursor-pointer"
+                    >
+                      বাটন HUD কাস্টম
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenBlueprint();
+                      }}
+                      className="flex items-center justify-center gap-1 px-2.5 py-2 text-[11px] font-semibold bg-white/5 hover:bg-white/12 border border-[#4b8bbe]/45 rounded-lg text-[#8ec8f0] cursor-pointer"
+                    >
+                      <MapIcon className="w-3.5 h-3.5" />
+                      <span>ব্লুপ্রিন্ট</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenCustomRoom();
+                      }}
+                      className="flex items-center justify-center gap-1 px-2.5 py-2 text-[11px] font-semibold bg-[#2a5c8a]/70 hover:bg-[#3470a6] border border-[#6fb3ff]/50 rounded-lg text-white cursor-pointer"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>কাস্টম ২-দল</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenSettings();
+                      }}
+                      className="flex items-center justify-center gap-1 px-2.5 py-2 text-[11px] font-semibold bg-white/5 hover:bg-white/12 border border-white/12 rounded-lg text-[#edf0ec] cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-[#d98a2b]" />
+                      <span>গেম সেটিংস</span>
+                    </button>
+                  </div>
+                </section>
+              </div>
+
+              {/* Fixed Footer */}
+              <div className="shrink-0 flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#0f1411] border-t border-white/12">
+                <div className="text-[11px] text-[#b8c4bc] truncate">
+                  নির্বাচিত: <span className="text-white font-semibold">{activeMap.name}</span> ·{' '}
+                  {CHARACTERS[characterId].name} · {modeLabel} ({botLabel})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen(false)}
+                  className="shrink-0 px-4 py-1.5 text-xs font-bold bg-[#d98a2b] hover:bg-[#e89d42] text-[#111613] rounded-md cursor-pointer"
+                >
+                  নিশ্চিত করুন ও লবিতে ফিরুন
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
