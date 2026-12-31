@@ -3,47 +3,27 @@ import logoImg from '../assets/images/anomah_logo_1798734345961.jpg';
 import { GAME_CREATOR, GAME_TITLE } from '../game/constants';
 
 interface SplashScreenProps {
+  progress: number;
+  statusText: string;
   ready: boolean;
   onFinish: () => void;
 }
 
-export function SplashScreen({ ready, onFinish }: SplashScreenProps) {
-  const [progress, setProgress] = useState(8);
+export function SplashScreen({ progress, statusText, ready, onFinish }: SplashScreenProps) {
   const [fading, setFading] = useState(false);
 
   useEffect(() => {
-    const start = performance.now();
-    const minDuration = 2200; // Clean studio reveal duration so players see the branding
-
-    const interval = window.setInterval(() => {
-      const elapsed = performance.now() - start;
-      const timePct = Math.min(92, Math.round((elapsed / minDuration) * 92));
-      const target = ready && elapsed >= minDuration ? 100 : ready ? Math.max(timePct, 82) : timePct;
-      setProgress((prev) => Math.max(prev, target));
-
-      if (ready && elapsed >= minDuration) {
-        window.clearInterval(interval);
-        setProgress(100);
-        setFading(true);
-        window.setTimeout(() => onFinish(), 420);
-      }
-    }, 60);
-
-    return () => window.clearInterval(interval);
+    if (!ready) return;
+    setFading(true);
+    const timer = window.setTimeout(() => onFinish(), 320);
+    return () => window.clearTimeout(timer);
   }, [ready, onFinish]);
 
-  const statusText =
-    progress >= 100
-      ? 'প্রস্তুত! লবিতে প্রবেশ করা হচ্ছে...'
-      : progress >= 75
-        ? 'শহরের দৃশ্য ও ক্যারেক্টার লোড হচ্ছে...'
-        : progress >= 40
-          ? 'গ্রাফিক্স ইঞ্জিন ও অডিও তৈরি হচ্ছে...'
-          : 'Anomah War শুরু হচ্ছে...';
+  const pct = Math.max(0, Math.min(100, Math.round(ready ? 100 : progress)));
 
   return (
     <div
-      className={`absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#0a0d0b] text-[#edf0ec] select-none transition-opacity duration-400 ${
+      className={`absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#0a0d0b] text-[#edf0ec] select-none transition-opacity duration-300 ${
         fading ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
@@ -81,17 +61,17 @@ export function SplashScreen({ ready, onFinish }: SplashScreenProps) {
           ওপেন ওয়ার্ল্ড অ্যাকশন, ব্যাংক ও সিটি স্টোরি এবং অফলাইন মাল্টিপ্লেয়ার ব্যাটেল গেম
         </p>
 
-        {/* Loading Progress Bar */}
-        <div className="w-full max-w-[260px] pt-2 space-y-1.5">
+        {/* Real Engine Loading Progress Bar */}
+        <div className="w-full max-w-[270px] pt-2 space-y-1.5">
           <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden border border-white/10">
             <div
               className="h-full bg-gradient-to-r from-[#b86d1f] via-[#e5a650] to-[#ffd27d] transition-all duration-150"
-              style={{ width: `${progress}%` }}
+              style={{ width: `${pct}%` }}
             />
           </div>
-          <div className="flex items-center justify-between text-[10px] text-[#98a69d] tabular-nums">
-            <span>{statusText}</span>
-            <span className="font-bold text-[#e5a650]">{progress}%</span>
+          <div className="flex items-center justify-between gap-2 text-[10px] text-[#98a69d] tabular-nums">
+            <span className="truncate text-left">{statusText}</span>
+            <span className="font-bold text-[#e5a650] shrink-0">{pct}%</span>
           </div>
         </div>
       </div>

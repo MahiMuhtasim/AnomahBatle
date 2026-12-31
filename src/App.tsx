@@ -78,6 +78,10 @@ export default function App() {
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [customRoomOpen, setCustomRoomOpen] = useState(false);
   const [showSplash, setShowSplash] = useState(true);
+  const [loadState, setLoadState] = useState<{ percent: number; label: string }>({
+    percent: 4,
+    label: 'Anomah War ইঞ্জিন চালু হচ্ছে...',
+  });
   const [mpRoom, setMpRoom] = useState<RoomState | null>(null);
   const [mpPlayerId, setMpPlayerId] = useState<string | null>(null);
   const [mpError, setMpError] = useState<string | null>(null);
@@ -122,6 +126,7 @@ export default function App() {
       el,
       (nextSnap) => setSnap(nextSnap),
       () => setContextLost(true),
+      (percent, label) => setLoadState({ percent, label }),
     );
     engine.applySettings(settings);
     engine.setCharacter(characterId);
@@ -462,7 +467,9 @@ export default function App() {
 
         {showSplash && (
           <SplashScreen
-            ready={Boolean(snap) || contextLost}
+            progress={loadState.percent}
+            statusText={loadState.label}
+            ready={(loadState.percent >= 100 && Boolean(snap)) || contextLost}
             onFinish={() => setShowSplash(false)}
           />
         )}

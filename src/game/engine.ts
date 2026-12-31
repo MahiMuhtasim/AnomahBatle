@@ -239,6 +239,9 @@ export class BattleRoyaleEngine {
   private container: HTMLElement;
   private onHudUpdate: (snap: HudSnapshot) => void;
   private onContextLost: () => void;
+  private onLoadProgress?: (percent: number, label: string) => void;
+  private initialized = false;
+  private firstFrameReported = false;
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -422,10 +425,14 @@ export class BattleRoyaleEngine {
     container: HTMLElement,
     onHudUpdate: (snap: HudSnapshot) => void,
     onContextLost: () => void,
+    onLoadProgress?: (percent: number, label: string) => void,
   ) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.onContextLost = onContextLost;
+    this.onLoadProgress = onLoadProgress;
+
+    this.reportLoad(8, 'WebGL কনটেক্সট পরীক্ষা ও তৈরি হচ্ছে...');
 
     this.isSoftwareGl = (() => {
       const probe = document.createElement('canvas');
@@ -458,24 +465,70 @@ export class BattleRoyaleEngine {
     this.renderer.setSize(w, h);
     container.appendChild(this.renderer.domElement);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
-
     this.tracerGeo.rotateX(Math.PI / 2);
+    void this.runStartup();
+  }
 
-    this.setupLighting();
-    this.setupZoneVisuals();
-    this.rebuildWorld(this.mapConfig.id);
+  private reportLoad(percent: number, label: string): void {
+    if (this.disposed) return;
+    this.onLoadProgress?.(Math.max(0, Math.min(100, Math.round(percent))), label);
+  }
 
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+  private yieldForPaint(): Promise<void> {
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => {
+        window.setTimeout(resolve, 0);
+      });
+    });
+  }
+
+  private async runStartup(): Promise<void> {
+    try {
+      await this.yieldForPaint();
+      if (this.disposed) return;
+
+      this.reportLoad(22, 'আলো, পরিবেশ ও সেফ জোন তৈরি হচ্ছে...');
+      await this.yieldForPaint();
+      if (this.disposed) return;
+
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+      this.setupLighting();
+      this.setupZoneVisuals();
+
+      this.reportLoad(40, 'ম্যাপের ভবন, রাস্তা ও পরিবেশ তৈরি হচ্ছে...');
+      await this.yieldForPaint();
+      if (this.disposed) return;
+
+      await this.rebuildWorldStaged(this.mapConfig.id);
+      if (this.disposed) return;
+
+      this.reportLoad(84, 'থ্রিডি শেডার ও গ্রাফিক্স কম্পাইল হচ্ছে...');
+      await this.yieldForPaint();
+      if (this.disposed) return;
+
+      if (!this.isSoftwareGl) {
+        this.renderer.compile(this.scene, this.camera);
+      }
+
+      this.reportLoad(94, 'কন্ট্রোল ও প্রথম ফ্রেম প্রস্তুত হচ্ছে...');
+      await this.yieldForPaint();
+      if (this.disposed) return;
+
+      this.bindEvents();
+      this.clock.start();
+      this.initialized = true;
+      this.stepSimulation(0);
+      this.renderer.render(this.scene, this.camera);
+      this.firstFrameReported = true;
+      this.reportLoad(100, 'প্রস্তুত! লবিতে প্রবেশ করা হচ্ছে...');
+      this.emitHud();
+      this.tick();
+    } catch (err) {
+      console.error('Engine startup error:', err);
+      if (!this.disposed) this.onContextLost();
     }
-
-    this.bindEvents();
-    this.clock.start();
-    this.emitHud();
-    this.tick();
   }
 
   private setupLighting(): void {
@@ -537,6 +590,53 @@ export class BattleRoyaleEngine {
     );
     this.nextZoneRingMesh.position.y = 3.6;
     this.scene.add(this.nextZoneRingMesh);
+  }
+
+  private async rebuildWorldStaged(mapId: MapId): Promise<void> {
+    this.mapConfig = MAPS[mapId];
+    setActiveWorldMap(this.mapConfig);
+
+    while (this.worldGroup.children.length > 0) {
+      const child = this.worldGroup.children[0];
+      this.worldGroup.remove(child);
+    }
+    this.obstacles = [];
+    this.interiors = [];
+    this.doors = [];
+    this.furniture = [];
+    this.openDoorObsSet.clear();
+    this.timeSinceDamage = 0;
+    this.playerFallPeakY = 0;
+    this.interiorLootCoords = [];
+
+    this.scene.background = new THREE.Color(this.mapConfig.skyHex);
+    const fogScale = this.settings.graphics === 'low' ? 1.35 : this.settings.graphics === 'high' ? 0.82 : 1.0;
+    this.scene.fog = new THREE.FogExp2(this.mapConfig.fogHex, this.mapConfig.fogDensity * fogScale);
+    this.sunLight.color.setHex(this.mapConfig.sunHex);
+    this.sunLight.intensity = this.mapConfig.sunIntensity;
+    this.hemiLight.color.setHex(this.mapConfig.hemiSkyHex);
+    this.hemiLight.groundColor.setHex(this.mapConfig.hemiGroundHex);
+
+    const built = buildIslandEnvironment(
+      this.worldGroup,
+      this.mapConfig,
+      this.renderer.capabilities.getMaxAnisotropy(),
+      this.obstacles,
+      this.interiors,
+    );
+    this.waterMesh = built.waterMesh;
+    this.waterTexture = built.waterTexture;
+    this.interiorLootCoords = built.interiorLootPoints;
+    this.doors = built.doors;
+    this.furniture = built.furniture;
+    this.viceData = built.viceData ?? null;
+
+    this.reportLoad(64, 'গাড়ি, লুট ও ক্যারেক্টার স্পন হচ্ছে...');
+    await this.yieldForPaint();
+    if (this.disposed) return;
+
+    this.resetZoneForMap();
+    this.spawnInitialShowcase();
   }
 
   private rebuildWorld(mapId: MapId): void {
@@ -1091,7 +1191,7 @@ export class BattleRoyaleEngine {
   }
 
   public setMap(mapId: MapId): void {
-    if (this.mapConfig.id === mapId) return;
+    if (!this.initialized || this.mapConfig.id === mapId) return;
     this.rebuildWorld(mapId);
     this.showNote(`ম্যাপ পরিবর্তন হয়েছে: ${this.mapConfig.name} (${this.mapConfig.sizeLabel})`);
     this.emitHud();
@@ -1107,7 +1207,7 @@ export class BattleRoyaleEngine {
     }
     const fogScale = next.graphics === 'low' ? 1.35 : next.graphics === 'high' ? 0.82 : 1.0;
     this.scene.fog = new THREE.FogExp2(this.mapConfig.fogHex, this.mapConfig.fogDensity * fogScale);
-    this.emitHud();
+    if (this.initialized) this.emitHud();
   }
 
   public setCharacter(id: CharacterId): void {
@@ -1120,23 +1220,27 @@ export class BattleRoyaleEngine {
       p.rig.accentMat.color.setHex(skin.visorHex);
       p.rig.packMat.color.setHex(skin.packHex);
     }
+    if (!this.initialized) return;
     this.showNote(`ক্যারেক্টার পরিবর্তিত: ${skin.name}`);
     this.emitHud();
   }
 
   public setMode(mode: GameMode): void {
     this.mode = mode;
+    if (!this.initialized) return;
     if (this.phase === 'lobby') this.spawnInitialShowcase();
     this.emitHud();
   }
 
   public setBotCount(count: number): void {
     this.botCount = Math.max(0, Math.min(30, Math.round(count)));
+    if (!this.initialized) return;
     if (this.phase === 'lobby') this.spawnInitialShowcase();
     this.emitHud();
   }
 
   public startMatch(): void {
+    if (!this.initialized) return;
     this.audio.unlock();
     this.phase = 'playing';
     this.resetZoneForMap();
@@ -4774,6 +4878,10 @@ export class BattleRoyaleEngine {
     if (!this.paused) {
       this.stepSimulation(dt);
       this.renderer.render(this.scene, this.camera);
+      if (!this.firstFrameReported) {
+        this.firstFrameReported = true;
+        this.reportLoad(100, 'প্রস্তুত! লবিতে প্রবেশ করা হচ্ছে...');
+      }
       this.hudThrottle += dt;
       if (this.hudThrottle >= 0.06) {
         this.hudThrottle = 0;
