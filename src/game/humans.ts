@@ -36,6 +36,7 @@ export interface RealisticHumanRig {
   accentMat: THREE.MeshStandardMaterial;
   packMat: THREE.MeshStandardMaterial;
   headGroup: THREE.Group;
+  weaponGroup?: THREE.Group;
 }
 
 // Custom high-resolution sculpted anatomical BufferGeometry torso with natural human musculature, bust & waist curves
@@ -746,30 +747,32 @@ export function createRealisticHumanMesh(
   rightArmMesh.rotation.x = armed ? Math.PI * 0.45 : -0.05;
   rightArm.add(rightArmMesh);
 
-  // Optional Weapon
+  // Optional Weapon inside toggleable weaponGroup so holstering leaves hands completely empty
+  const weaponGroup = new THREE.Group();
   const muzzlePoint = new THREE.Object3D();
   if (armed) {
     const gunBody = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.125, 0.56), gunMat);
     gunBody.position.set(-0.04, -0.04, -0.44);
     gunBody.castShadow = true;
-    rightArm.add(gunBody);
+    weaponGroup.add(gunBody);
 
     const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.024, 0.4, 6), gunMat);
     barrel.rotation.x = Math.PI / 2;
     barrel.position.set(-0.04, -0.01, -0.88);
-    rightArm.add(barrel);
+    weaponGroup.add(barrel);
 
     const mag = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.2, 0.085), accentMat);
     mag.position.set(-0.04, -0.17, -0.41);
     mag.rotation.x = 0.24;
-    rightArm.add(mag);
+    weaponGroup.add(mag);
 
     muzzlePoint.position.set(-0.04, -0.01, -1.12);
-    rightArm.add(muzzlePoint);
+    weaponGroup.add(muzzlePoint);
   } else {
     muzzlePoint.position.set(0, 0, -0.5);
-    rightArm.add(muzzlePoint);
+    weaponGroup.add(muzzlePoint);
   }
+  rightArm.add(weaponGroup);
   group.add(rightArm);
 
   return {
@@ -787,6 +790,7 @@ export function createRealisticHumanMesh(
     accentMat,
     packMat,
     headGroup,
+    weaponGroup,
   };
 }
 
@@ -1399,102 +1403,242 @@ export function updateMorningBedroomCutscene(rig: MorningCutsceneRig, st: number
     rig.guyRig.headGroup.rotation.set(-0.08 * (1 - buttonT), 0.18 * Math.sin(st * 0.6), 0);
   }
 
-  // --- HEROINE ANIMATION: Yawn Stretch (0..2.3s) -> Slip & Immediate Cover (2.25..4.3s) -> Reach Down (4.4..7.0s) -> Lift Chador Up (7.0..9.2s) ---
-  // Yawn expression & overhead stretch envelope (0.2s .. 2.0s)
-  const yawnUp = ss(0.2, 1.05, st) * (1 - ss(1.55, 2.25, st));
-  rig.yawnMouth.visible = yawnUp > 0.08;
-  rig.yawnMouth.scale.set(1.0 + yawnUp * 0.25, 0.05 + yawnUp * 1.15, 0.5);
+  // --- HEROINE ANIMATION: Calm seated pose holding folded chador steadily across chest ---
+  rig.yawnMouth.visible = false;
+  rig.blanketWrap.scale.set(1, 1.0 + breath * 0.006, 1 + breath * 0.012);
+  rig.blanketWrap.position.y = 0;
+  rig.lapDrape.position.y = 0.72;
 
-  // Chador vertical state: 0 = raised cleanly over both breasts, 1 = slipped down to waist/lap
-  const slipDown = ss(2.25, 3.25, st) * (1 - ss(7.0, 9.0, st));
-  const chadorScaleY = lerp(1.0, 0.54, slipDown) + breath * 0.006 * (1 - slipDown);
-  const chadorPosY = lerp(0.0, 0.3, slipDown);
-  rig.blanketWrap.scale.set(1, chadorScaleY, 1 + breath * 0.012);
-  rig.blanketWrap.position.y = chadorPosY;
-  rig.lapDrape.position.y = lerp(0.72, 0.66, slipDown);
+  // Gentle head tilt & glance toward the hero with calm breathing
+  const gentleLook = Math.sin(st * 0.55) * 0.14 + 0.16;
+  rig.partnerRig.headGroup.rotation.set(0.03 * breath, gentleLook, 0.04 * Math.sin(st * 0.4));
 
-  // Weight blending across heroine's 4 choreographed arm states
-  const coverW = ss(2.05, 2.75, st) * (1 - ss(7.2, 8.8, st)); // Slim crossed forearms & hands shield front peaks cleanly while revealing natural upper/side bust contours
-  const reachW = ss(4.5, 5.8, st) * (1 - ss(7.0, 8.6, st));  // Left hand reaches down to lap to grasp fallen chador
-  const liftW = ss(7.0, 9.0, st);                             // Smoothly lifting & holding chador edge over both covered breasts
+  // Calmly holding folded chador securely over chest
+  _elL.set(-0.258, 1.195 + breath * 0.006, -0.105);
+  _wrL.set(-0.072, 1.335 + breath * 0.008, -0.195);
+  _elR.set(0.258, 1.195 + breath * 0.006, -0.105);
+  _wrR.set(0.072, 1.335 + breath * 0.008, -0.195);
 
-  // Head look: tilts back gracefully during yawn -> surprised glance at chest/hero -> calm gaze as chador lifts
-  const headTiltX = 0.24 * yawnUp - 0.14 * ss(2.2, 3.0, st) * (1 - ss(7.2, 9.0, st));
-  const headTurnY = -0.1 * yawnUp + 0.18 * ss(2.3, 3.5, st);
-  rig.partnerRig.headGroup.rotation.set(headTiltX, headTurnY, 0.06 * yawnUp);
-
-  // Base resting chest hold (at rest / at finish when chador is up over rounded bust)
-  let elLx = -0.258;
-  let elLy = 1.195 + breath * 0.006;
-  let elLz = -0.105;
-  let wrLx = -0.072;
-  let wrLy = 1.335 + breath * 0.008;
-  let wrLz = -0.195;
-
-  let elRx = 0.258;
-  let elRy = 1.195 + breath * 0.006;
-  let elRz = -0.105;
-  let wrRx = 0.072;
-  let wrRy = 1.335 + breath * 0.008;
-  let wrRz = -0.195;
-
-  // Blend Yawn Stretch (overhead graceful stretch)
-  if (yawnUp > 0.001) {
-    elLx = lerp(elLx, -0.32, yawnUp);
-    elLy = lerp(elLy, 1.54, yawnUp);
-    elLz = lerp(elLz, -0.05, yawnUp);
-    wrLx = lerp(wrLx, -0.21, yawnUp);
-    wrLy = lerp(wrLy, 1.73, yawnUp);
-    wrLz = lerp(wrLz, -0.09, yawnUp);
-
-    elRx = lerp(elRx, 0.32, yawnUp);
-    elRy = lerp(elRy, 1.54, yawnUp);
-    elRz = lerp(elRz, -0.05, yawnUp);
-    wrRx = lerp(wrRx, 0.21, yawnUp);
-    wrRy = lerp(wrRy, 1.73, yawnUp);
-    wrRz = lerp(wrRz, -0.09, yawnUp);
-  }
-
-  // Blend Chest Shield Cover (slim forearms & hands resting snugly right over the rounded front domes at z = -0.188..-0.234)
-  if (coverW > 0.001) {
-    // Right forearm stays crossed cleanly across front peaks
-    elRx = lerp(elRx, 0.222, coverW);
-    elRy = lerp(elRy, 1.19, coverW);
-    elRz = lerp(elRz, -0.188, coverW);
-    wrRx = lerp(wrRx, -0.078, coverW);
-    wrRy = lerp(wrRy, 1.268, coverW);
-    wrRz = lerp(wrRz, -0.22, coverW);
-
-    // Left forearm crosses chest in Beat 2, then lowers smoothly to grab fallen chador in Beat 3!
-    const lTargetElX = lerp(-0.222, -0.25, reachW);
-    const lTargetElY = lerp(1.2, 1.14, reachW);
-    const lTargetElZ = lerp(-0.198, -0.135, reachW);
-    const lTargetWrX = lerp(0.078, -0.065, reachW);
-    const lTargetWrY = lerp(1.288, 1.03, reachW);
-    const lTargetWrZ = lerp(-0.234, -0.215, reachW);
-
-    elLx = lerp(elLx, lTargetElX, coverW);
-    elLy = lerp(elLy, lTargetElY, coverW);
-    elLz = lerp(elLz, lTargetElZ, coverW);
-    wrLx = lerp(wrLx, lTargetWrX, coverW);
-    wrLy = lerp(wrLy, lTargetWrY, coverW);
-    wrLz = lerp(wrLz, lTargetWrZ, coverW);
-  }
-
-  // Subtle upward tug arc when lifting chador from waist back to chest (st 7.0..9.0s)
-  if (liftW > 0.001 && liftW < 0.999) {
-    const pullArc = Math.sin(liftW * Math.PI);
-    wrLz -= 0.03 * pullArc;
-    wrLy -= 0.04 * (1 - liftW);
-  }
-
-  _elL.set(elLx, elLy, elLz);
-  _wrL.set(wrLx, wrLy, wrLz);
-  _elR.set(elRx, elRy, elRz);
-  _wrR.set(wrRx, wrRy, wrRz);
-
-  poseMorningLimb(rig.femaleLeftLimb, _shL, _elL, _wrL, [0.25, -0.22, Math.PI * 0.44 * (1 - reachW * 0.5)]);
+  poseMorningLimb(rig.femaleLeftLimb, _shL, _elL, _wrL, [0.25, -0.22, Math.PI * 0.44]);
   poseMorningLimb(rig.femaleRightLimb, _shR, _elR, _wrR, [0.25, 0.22, -Math.PI * 0.44]);
 }
 
+export interface MaternityCutsceneRig {
+  group: THREE.Group;
+  ambulance: THREE.Group;
+  redBeacon: THREE.Mesh;
+  blueBeacon: THREE.Mesh;
+  stretcher: THREE.Group;
+  doctor: RealisticHumanRig;
+  nurse: RealisticHumanRig;
+  babyBundle: THREE.Group;
+  originX: number;
+  originY: number;
+  originZ: number;
+}
 
+/**
+ * Tasteful Hospital Maternity Trailer Cutscene:
+ * Ambulance arrives -> Stretcher rushed into hospital reception/OT -> Doctor & Nurse coordinate ->
+ * Warm final beat presenting the newborn safely wrapped in a soft white blanket.
+ */
+export function buildMaternityHospitalCutscene(
+  originX: number,
+  originY: number,
+  originZ: number,
+): MaternityCutsceneRig {
+  const group = new THREE.Group();
+
+  // Stylized rescue ambulance arriving at hospital entrance
+  const ambulance = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0xf4f7fa, roughness: 0.35, metalness: 0.12 });
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.38 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.15, metalness: 0.6 });
+  const box = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.9, 4.6), bodyMat);
+  box.position.y = 1.25;
+  box.castShadow = true;
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.45, 1.6), bodyMat);
+  cab.position.set(0, 1.0, 2.75);
+  cab.castShadow = true;
+  const ws = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.72, 0.1), glassMat);
+  ws.position.set(0, 1.38, 3.55);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.34, 0.24, 4.65), redMat);
+  stripe.position.y = 1.1;
+  const crossH = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.16, 0.65), redMat);
+  crossH.position.set(0, 1.68, -0.4);
+  const crossV = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.65, 0.16), redMat);
+  crossV.position.set(0, 1.68, -0.4);
+  const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.3, 14);
+  wheelGeo.rotateZ(Math.PI / 2);
+  const wheelMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.85 });
+  [
+    [-1.08, 0.42, 2.2],
+    [1.08, 0.42, 2.2],
+    [-1.08, 0.42, -1.5],
+    [1.08, 0.42, -1.5],
+  ].forEach(([wx, wy, wz]) => {
+    const w = new THREE.Mesh(wheelGeo, wheelMat);
+    w.position.set(wx, wy, wz);
+    ambulance.add(w);
+  });
+  const redBeacon = new THREE.Mesh(
+    new THREE.BoxGeometry(0.55, 0.18, 0.28),
+    new THREE.MeshBasicMaterial({ color: 0xff2222 }),
+  );
+  redBeacon.position.set(-0.45, 2.3, 1.9);
+  const blueBeacon = new THREE.Mesh(
+    new THREE.BoxGeometry(0.55, 0.18, 0.28),
+    new THREE.MeshBasicMaterial({ color: 0x2563eb }),
+  );
+  blueBeacon.position.set(0.45, 2.3, 1.9);
+  ambulance.add(box, cab, ws, stripe, crossH, crossV, redBeacon, blueBeacon);
+  group.add(ambulance);
+
+  // Rolling stretcher with blanket-covered patient
+  const stretcher = new THREE.Group();
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.3, metalness: 0.7 });
+  const bed = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.12, 2.05), new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.85 }));
+  bed.position.y = 0.82;
+  const patientBlanket = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.26, 1.38), new THREE.MeshStandardMaterial({ color: 0x93c5fd, roughness: 0.9 }));
+  patientBlanket.position.set(0, 0.96, -0.18);
+  const patientHead = new THREE.Mesh(new THREE.SphereGeometry(0.145, 14, 12), new THREE.MeshStandardMaterial({ color: 0xdca884, roughness: 0.65 }));
+  patientHead.position.set(0, 1.0, 0.72);
+  const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.1, 0.34), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }));
+  pillow.position.set(0, 0.9, 0.72);
+  [
+    [-0.36, 0.4, -0.82],
+    [0.36, 0.4, -0.82],
+    [-0.36, 0.4, 0.82],
+    [0.36, 0.4, 0.82],
+  ].forEach(([lx, ly, lz]) => {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.8, 8), frameMat);
+    leg.position.set(lx, ly, lz);
+    stretcher.add(leg);
+  });
+  stretcher.add(bed, patientBlanket, patientHead, pillow);
+  group.add(stretcher);
+
+  // Doctor & Nurse rigs
+  const doctor = createRealisticHumanMesh(0xf8fafc, false, {
+    gender: 'male',
+    armed: false,
+    showPack: false,
+    hatStyle: 'none',
+    uniformHex: 0xf1f5f9,
+    pantsHex: 0x334155,
+    skinHex: '#d1a380',
+  });
+  doctor.teamRing.visible = false;
+  group.add(doctor.group);
+
+  const nurse = createRealisticHumanMesh(0x38bdf8, false, {
+    gender: 'female',
+    armed: false,
+    showPack: false,
+    hatStyle: 'none',
+    uniformHex: 0x7dd3fc,
+    pantsHex: 0xe2e8f0,
+    skinHex: '#deb190',
+  });
+  nurse.teamRing.visible = false;
+  group.add(nurse.group);
+
+  // Tasteful newborn baby swaddled in a soft white blanket
+  const babyBundle = new THREE.Group();
+  const swaddle = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.11, 0.24, 10, 14),
+    new THREE.MeshStandardMaterial({ color: 0xfefce8, roughness: 0.9 }),
+  );
+  swaddle.rotation.x = Math.PI / 2;
+  const ribbon = new THREE.Mesh(
+    new THREE.TorusGeometry(0.112, 0.016, 8, 16),
+    new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.6 }),
+  );
+  const babyHead = new THREE.Mesh(
+    new THREE.SphereGeometry(0.075, 14, 12),
+    new THREE.MeshStandardMaterial({ color: 0xe7b999, roughness: 0.65 }),
+  );
+  babyHead.position.set(0, 0.04, 0.16);
+  babyBundle.add(swaddle, ribbon, babyHead);
+  babyBundle.visible = false;
+  group.add(babyBundle);
+
+  // Warm soft light for scene clarity
+  const warmLight = new THREE.PointLight(0xfff4e0, 3.0, 18);
+  warmLight.position.set(originX, originY + 3.4, originZ + 4.5);
+  group.add(warmLight);
+
+  const rig: MaternityCutsceneRig = {
+    group,
+    ambulance,
+    redBeacon,
+    blueBeacon,
+    stretcher,
+    doctor,
+    nurse,
+    babyBundle,
+    originX,
+    originY,
+    originZ,
+  };
+  updateMaternityHospitalCutscene(rig, 0);
+  return rig;
+}
+
+export function updateMaternityHospitalCutscene(rig: MaternityCutsceneRig, t: number): void {
+  const { originX: ox, originY: oy, originZ: oz } = rig;
+  const flash = Math.sin(t * 14) > 0;
+  (rig.redBeacon.material as THREE.MeshBasicMaterial).color.setHex(flash ? 0xff2222 : 0x551111);
+  (rig.blueBeacon.material as THREE.MeshBasicMaterial).color.setHex(flash ? 0x112255 : 0x3b82f6);
+
+  // Beat 1 (0..4.5s): Ambulance arrives at hospital entrance
+  const arrT = THREE.MathUtils.clamp(t / 4.5, 0, 1);
+  const easeArr = 1 - Math.pow(1 - arrT, 3);
+  rig.ambulance.position.set(ox - 5.2, oy, oz + 22 - easeArr * 11.5);
+  rig.ambulance.rotation.y = Math.PI;
+
+  // Beat 2 (4.5..9.5s): Stretcher rolled inside past reception toward OT
+  if (t < 4.5) {
+    rig.stretcher.visible = false;
+    rig.doctor.group.position.set(ox - 1.2, oy, oz + 7.2);
+    rig.doctor.group.rotation.y = 0;
+    rig.nurse.group.position.set(ox + 1.0, oy, oz + 7.5);
+    rig.nurse.group.rotation.y = 0;
+    rig.babyBundle.visible = false;
+  } else if (t < 9.5) {
+    const p = (t - 4.5) / 5.0;
+    rig.stretcher.visible = true;
+    const sz = oz + 9.2 - p * 8.4;
+    rig.stretcher.position.set(ox - 0.8 + Math.sin(p * Math.PI) * 0.6, oy, sz);
+    rig.stretcher.rotation.y = Math.PI;
+    rig.doctor.group.position.set(ox - 1.7 + Math.sin(p * Math.PI) * 0.5, oy, sz - 0.5);
+    rig.doctor.group.rotation.y = Math.PI;
+    rig.nurse.group.position.set(ox + 0.1 + Math.sin(p * Math.PI) * 0.5, oy, sz + 1.1);
+    rig.nurse.group.rotation.y = Math.PI;
+    const swing = Math.sin(t * 9) * 0.35;
+    rig.doctor.leftLeg.rotation.x = swing;
+    rig.doctor.rightLeg.rotation.x = -swing;
+    rig.nurse.leftLeg.rotation.x = -swing;
+    rig.nurse.rightLeg.rotation.x = swing;
+    rig.babyBundle.visible = false;
+  } else {
+    // Beat 3 (9.5..15s): Warm joyful ending presenting swaddled newborn at reception
+    rig.stretcher.visible = true;
+    rig.stretcher.position.set(ox - 2.6, oy, oz + 0.6);
+    rig.doctor.group.position.set(ox - 0.8, oy, oz + 2.8);
+    rig.doctor.group.rotation.y = 0.25;
+    rig.doctor.leftLeg.rotation.x = 0;
+    rig.doctor.rightLeg.rotation.x = 0;
+
+    rig.nurse.group.position.set(ox + 0.55, oy, oz + 2.9);
+    rig.nurse.group.rotation.y = -0.25;
+    rig.nurse.leftLeg.rotation.x = 0;
+    rig.nurse.rightLeg.rotation.x = 0;
+    rig.nurse.leftArm.rotation.set(0.85, 0, 0.28);
+    rig.nurse.rightArm.rotation.set(0.85, 0, -0.28);
+
+    rig.babyBundle.visible = true;
+    rig.babyBundle.position.set(ox + 0.52, oy + 1.24 + Math.sin(t * 2.4) * 0.02, oz + 2.52);
+    rig.babyBundle.rotation.set(0, -0.25, Math.sin(t * 2.0) * 0.06);
+  }
+}

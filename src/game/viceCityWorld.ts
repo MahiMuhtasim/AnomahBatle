@@ -49,12 +49,23 @@ export interface ViceCashNode {
   mesh: THREE.Group;
 }
 
+export interface ViceWalkableDeck {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  yStart: number;
+  yEnd: number;
+  slopeAxis?: 'x' | 'z';
+}
+
 export interface ViceNpcSpawn {
   x: number;
   z: number;
+  y?: number;
   gender: 'male' | 'female';
   name: string;
-  role: 'citizen' | 'vendor' | 'guard' | 'manager' | 'police';
+  role: 'citizen' | 'vendor' | 'guard' | 'manager' | 'police' | 'doctor' | 'nurse' | 'patient';
 }
 
 export interface ViceVehicleSpawn {
@@ -69,10 +80,18 @@ export interface ViceVehicleSpawn {
 export interface ViceCityRuntimeData {
   safeHousePos: { x: number; y: number; z: number; yaw: number };
   safeHouseBedPos: { x: number; y: number; z: number };
+  safeHouseSafePos: { x: number; y: number; z: number };
   safeHouseDoorId: number | null;
   depositPoints: Array<{ x: number; y: number; z: number; label: string }>;
   policeStations: Array<{ x: number; z: number }>;
   bankCenter: { x: number; z: number };
+  bankOfficerPos: { x: number; y: number; z: number };
+  hospitalCenter: { x: number; y: number; z: number };
+  hospitalReceptionPos: { x: number; y: number; z: number };
+  hospitalBedRespawnPos: { x: number; y: number; z: number; yaw: number };
+  mobileShopPos: { x: number; y: number; z: number };
+  gunShopPos: { x: number; y: number; z: number };
+  atmPoints: Array<{ x: number; y: number; z: number; label: string }>;
   cashNodes: ViceCashNode[];
   npcSpawns: ViceNpcSpawn[];
   vehicleSpawns: ViceVehicleSpawn[];
@@ -240,6 +259,61 @@ export function createDetailedVehicleRig(kind: VehicleKind, paintHex = 0x2b6cb0)
     return { group, wheels, headlights, rotors };
   }
 
+  // Ambulance Rescue Van (white box body, red cross, flashing red/blue light bar)
+  if (kind === 'ambulance') {
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf4f7fb, roughness: 0.3, metalness: 0.15 });
+    const ambRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.38 });
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.56, 5.2), darkMat);
+    chassis.position.y = 0.62;
+    chassis.castShadow = true;
+    const rearBox = new THREE.Mesh(new THREE.BoxGeometry(2.32, 1.85, 3.55), whiteMat);
+    rearBox.position.set(0, 1.65, 0.72);
+    rearBox.castShadow = true;
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(2.18, 1.48, 1.58), whiteMat);
+    cab.position.set(0, 1.42, -1.78);
+    cab.castShadow = true;
+    const ws = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.66, 0.12), glassMat);
+    ws.position.set(0, 1.66, -2.55);
+    ws.rotation.x = 0.16;
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.36, 0.24, 5.12), ambRed);
+    stripe.position.set(0, 1.18, 0.0);
+    // Side red cross signs
+    const ch = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.2, 0.72), ambRed);
+    ch.position.set(0, 1.88, 0.72);
+    const cv = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.72, 0.2), ambRed);
+    cv.position.set(0, 1.88, 0.72);
+    // Flashing light bar
+    const sirenBar = new THREE.Group();
+    sirenBar.name = 'sirenBar';
+    sirenBar.position.set(0, 2.66, -1.1);
+    const redLamp = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.18, 0.28), new THREE.MeshBasicMaterial({ color: 0xff2b2b }));
+    redLamp.position.x = -0.38;
+    const blueLamp = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.18, 0.28), new THREE.MeshBasicMaterial({ color: 0x2563eb }));
+    blueLamp.position.x = 0.38;
+    sirenBar.add(redLamp, blueLamp);
+    group.add(chassis, rearBox, cab, ws, stripe, ch, cv, sirenBar);
+
+    [-0.76, 0.76].forEach((hx) => {
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.22, 0.12), lightMat);
+      hl.position.set(hx, 1.02, -2.6);
+      group.add(hl);
+      headlights.push(hl);
+    });
+    const wheelGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.36, 14);
+    wheelGeo.rotateZ(Math.PI / 2);
+    const rimGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.4, 8);
+    rimGeo.rotateZ(Math.PI / 2);
+    [[-1.12, -1.65], [1.12, -1.65], [-1.12, 1.48], [1.12, 1.48]].forEach(([wx, wz]) => {
+      const w = new THREE.Mesh(wheelGeo, tireMat);
+      w.position.set(wx, 0.46, wz);
+      w.castShadow = true;
+      w.add(new THREE.Mesh(rimGeo, rimMat));
+      group.add(w);
+      wheels.push(w);
+    });
+    return { group, wheels, headlights, rotors };
+  }
+
   // Sedans, Sports Cars & Police Patrol Cars
   const isPolice = kind === 'police_car';
   const isSport = kind === 'sport';
@@ -337,6 +411,7 @@ export function buildViceCityEnvironment(
   woodMat: THREE.Material,
   interiorLootPoints: Array<{ x: number; y: number; z: number; label: string }>,
   registerClear: (cx: number, cz: number, r: number) => void,
+  walkableDecks: ViceWalkableDeck[] = [],
 ): ViceCityRuntimeData {
   // 1. Wide Vice-City Boulevard Grid
   envGroup.add(buildRoadFn([[-12, -238], [-12, 232]], 12.6, roadMat, curbMat, cfg, true));
@@ -361,7 +436,28 @@ export function buildViceCityEnvironment(
   const npcSpawns: ViceNpcSpawn[] = [];
   const vehicleSpawns: ViceVehicleSpawn[] = [];
   const depositPoints: Array<{ x: number; y: number; z: number; label: string }> = [];
+  const atmPoints: Array<{ x: number; y: number; z: number; label: string }> = [];
   const policeStations: Array<{ x: number; z: number }> = [];
+
+  const buildAtmBooth = (ax: number, az: number, yaw: number, label: string) => {
+    const ay = rawHeightFn(ax, az, cfg);
+    const booth = new THREE.Group();
+    booth.position.set(ax, ay, az);
+    booth.rotation.y = yaw;
+    const kiosk = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.2, 0.85), new THREE.MeshStandardMaterial({ color: 0x0f2c59, roughness: 0.35, metalness: 0.35 }));
+    kiosk.position.y = 1.1;
+    kiosk.castShadow = true;
+    const screen = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.44, 0.08), new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+    screen.position.set(0, 1.48, 0.43);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.14, 0.28), darkConc);
+    pad.position.set(0, 1.05, 0.44);
+    const header = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.34, 0.9), goldMat);
+    header.position.y = 2.24;
+    booth.add(kiosk, screen, pad, header);
+    envGroup.add(booth);
+    obstacles.push({ minX: ax - 0.6, maxX: ax + 0.6, minZ: az - 0.5, maxZ: az + 0.5, minY: ay, topY: ay + 2.4 });
+    atmPoints.push({ x: ax, y: ay + 0.2, z: az, label });
+  };
 
   // 2. CENTRAL BANK ("কেন্দ্রীয় ব্যাংক") at (34, 80) — Open marble lobby + Teller counters + Vault with Cash!
   const bankX = 34;
@@ -413,14 +509,44 @@ export function buildViceCityEnvironment(
     signBoard.position.set(0, bh + 0.9, bd * 0.5 + 0.6);
     g.add(signBoard);
 
-    // Interior Teller Desk + Steel Vault Ring
+    // Interior Teller Desk + Bulletproof Glass Partition + Waiting Sofa + CCTV + Steel Vault Ring
     const desk = new THREE.Mesh(new THREE.BoxGeometry(14, 1.1, 1.1), darkConc);
     desk.position.set(0, 0.55, -1.5);
-    g.add(desk);
+    const glassPartition = new THREE.Mesh(
+      new THREE.BoxGeometry(13.6, 1.45, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.34, roughness: 0.1, metalness: 0.6 }),
+    );
+    glassPartition.position.set(0, 1.82, -1.2);
+    const bankSofa = new THREE.Mesh(
+      new THREE.BoxGeometry(3.8, 0.86, 1.15),
+      new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.78 }),
+    );
+    bankSofa.position.set(-7.6, 0.48, 3.8);
+    bankSofa.rotation.y = Math.PI * 0.5;
+    const bankSofa2 = bankSofa.clone();
+    bankSofa2.position.set(7.6, 0.48, 3.8);
+    bankSofa2.rotation.y = -Math.PI * 0.5;
+    const carpet = new THREE.Mesh(
+      new THREE.BoxGeometry(6.2, 0.05, 8.8),
+      new THREE.MeshStandardMaterial({ color: 0x7f1d1d, roughness: 0.92 }),
+    );
+    carpet.position.set(0, 0.22, 3.2);
+    // CCTV cameras on front corners
+    [-bw * 0.44, bw * 0.44].forEach((cx) => {
+      const cam = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.48), darkConc);
+      cam.position.set(cx, bh - 0.65, bd * 0.42);
+      cam.rotation.x = 0.4;
+      const led = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 6), new THREE.MeshBasicMaterial({ color: 0xff2222 }));
+      led.position.set(cx, bh - 0.62, bd * 0.39);
+      g.add(cam, led);
+    });
+    // Security alarm bar above entrance
+    const alarmBar = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.22, 0.26), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+    alarmBar.position.set(0, 4.9, bd * 0.5 - 0.4);
     const vaultDoor = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 1.8, 0.35, 16), goldMat);
     vaultDoor.rotation.x = Math.PI / 2;
     vaultDoor.position.set(0, 2.1, -bd * 0.5 + 0.55);
-    g.add(vaultDoor);
+    g.add(desk, glassPartition, bankSofa, bankSofa2, carpet, alarmBar, vaultDoor);
 
     envGroup.add(g);
     interiors.push({
@@ -464,11 +590,12 @@ export function buildViceCityEnvironment(
       });
     });
 
-    // Bank Security Guards + Bank Manager!
+    // Bank Security Guards + Bank Manager / Officer!
     npcSpawns.push({ x: bankX - 4.5, z: bankZ + 2.5, gender: 'male', name: 'সিকিউরিটি গার্ড-১', role: 'guard' });
     npcSpawns.push({ x: bankX + 4.5, z: bankZ + 2.5, gender: 'male', name: 'সিকিউরিটি গার্ড-২', role: 'guard' });
     npcSpawns.push({ x: bankX - 6.0, z: bankZ - 4.0, gender: 'male', name: 'সিকিউরিটি গার্ড-৩', role: 'guard' });
-    npcSpawns.push({ x: bankX, z: bankZ - 3.2, gender: 'male', name: 'ব্যাংক ম্যানেজার', role: 'manager' });
+    npcSpawns.push({ x: bankX, z: bankZ - 0.1, gender: 'male', name: 'ব্যাংক অফিসার', role: 'manager' });
+    buildAtmBooth(bankX + 12.6, bankZ + 9.4, 0, 'কেন্দ্রীয় ব্যাংক এটিএম বুথ');
   }
 
   // 3. SECOND DEPOSIT BANK ("মেরিনা কমার্শিয়াল ব্যাংক") at (144, 80)
@@ -483,6 +610,7 @@ export function buildViceCityEnvironment(
     sign.position.set(dbX, dbY + 5.1, dbZ + 7.7);
     envGroup.add(sign);
     depositPoints.push({ x: dbX, y: dbY + 0.2, z: dbZ, label: 'মেরিনা ব্যাংক কাউন্টারে টাকা জমা দিন' });
+    buildAtmBooth(dbX - 11.2, dbZ + 8.6, 0, 'মেরিনা ব্যাংক এটিএম বুথ');
     registerClear(dbX, dbZ, 20);
   }
 
@@ -708,6 +836,37 @@ export function buildViceCityEnvironment(
     safeDial.position.set(5.8, 0.95, 1.68);
     hg.add(safeBox, safeDial);
 
+    // H. Full Attached Washroom (ওয়াশরুম: টাইলস, বেসিন, আয়না, টয়লেট ও শাওয়ার) in North-West corner
+    const tileMat = new THREE.MeshStandardMaterial({ color: 0xe2eef2, roughness: 0.35, metalness: 0.08 });
+    const glassShowerMat = new THREE.MeshStandardMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.35, roughness: 0.1 });
+    const bathFloor = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.06, 3.8), tileMat);
+    bathFloor.position.set(-5.8, 0.21, -4.8);
+    // Partition wall with open doorway
+    const bathWallE = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.6, 2.4), tileMat);
+    bathWallE.position.set(-3.9, 1.9, -5.5);
+    const bathWallS = new THREE.Mesh(new THREE.BoxGeometry(3.8, 3.6, 0.18), tileMat);
+    bathWallS.position.set(-5.8, 1.9, -2.9);
+    // Basin + Mirror
+    const basinPed = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 0.82, 10), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25 }));
+    basinPed.position.set(-7.1, 0.62, -4.4);
+    const basinBowl = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.68), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 }));
+    basinBowl.position.set(-7.1, 1.05, -4.4);
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.85, 0.72), new THREE.MeshStandardMaterial({ color: 0xcceeff, roughness: 0.05, metalness: 0.9 }));
+    mirror.position.set(-7.62, 1.75, -4.4);
+    // Commode / Toilet
+    const wcBase = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 0.44, 12), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 }));
+    wcBase.position.set(-5.6, 0.44, -6.15);
+    const wcTank = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.56, 0.22), new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25 }));
+    wcTank.position.set(-5.6, 0.74, -6.48);
+    // Shower Enclosure + Chrome Showerhead
+    const showerGlass = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.2, 1.45), glassShowerMat);
+    showerGlass.position.set(-4.65, 1.32, -5.9);
+    const showerPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 2.1, 8), darkConc);
+    showerPipe.position.set(-4.15, 1.35, -6.45);
+    const showerHead = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.06, 10), new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.85, roughness: 0.2 }));
+    showerHead.position.set(-4.25, 2.38, -6.28);
+    hg.add(bathFloor, bathWallE, bathWallS, basinPed, basinBowl, mirror, wcBase, wcTank, showerGlass, showerPipe, showerHead);
+
     envGroup.add(hg);
     interiors.push({
       minX: shX - w * 0.5,
@@ -719,8 +878,268 @@ export function buildViceCityEnvironment(
       centerX: shX,
       centerZ: shZ,
     });
-    depositPoints.push({ x: shX + 5.6, y: shY + 0.2, z: shZ + 1.5, label: 'নিজের বাড়ির সিন্দুকে টাকা জমা দিন' });
+    depositPoints.push({ x: shX + 5.6, y: shY + 0.2, z: shZ + 1.5, label: 'নিজের বাড়ির সিন্দুক (পিন ও ক্যাশ)' });
+    buildAtmBooth(shX + 10.2, shZ + 9.0, 0, 'নিরাপদ এলাকার এটিএম');
     registerClear(shX, shZ, 19);
+  }
+
+  // 4B. LARGE 2-STORY HOSPITAL ("ভাইস সিটি মেমোরিয়াল হাসপাতাল") at (34, -68)
+  const hospX = 34;
+  const hospZ = -68;
+  const hospY = rawHeightFn(hospX, hospZ, cfg);
+  {
+    const hw = 28;
+    const hd = 20;
+    const f1H = 4.4;
+    const f2H = 4.2;
+    const totalH = f1H + f2H;
+    const hospWallMat = new THREE.MeshStandardMaterial({ color: 0xf4f7fa, roughness: 0.52, metalness: 0.06 });
+    const hospTrimMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.4 });
+    const redCrossMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+    const otMat = new THREE.MeshStandardMaterial({ color: 0xcffafe, roughness: 0.45 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.36, roughness: 0.1, metalness: 0.55 });
+
+    const hg = new THREE.Group();
+    hg.position.set(hospX, hospY, hospZ);
+
+    const addH = (lx: number, ly: number, lz: number, sx: number, sy: number, sz: number, mat: THREE.Material, col = true) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
+      m.position.set(lx, ly, lz);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      hg.add(m);
+      if (col) {
+        obstacles.push({
+          minX: hospX + lx - sx * 0.5,
+          maxX: hospX + lx + sx * 0.5,
+          minZ: hospZ + lz - sz * 0.5,
+          maxZ: hospZ + lz + sz * 0.5,
+          minY: hospY + ly - sy * 0.5,
+          topY: hospY + ly + sy * 0.5,
+        });
+      }
+    };
+
+    // Ground Floor Slab + 2nd Floor Slab (with stairwell opening on east side) + Roof Slab
+    addH(0, 0.1, 0, hw, 0.2, hd, new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4 }), false);
+    addH(-3.2, f1H, 0, hw - 6.4, 0.26, hd, hospWallMat, false);
+    walkableDecks.push({
+      minX: hospX - hw * 0.5,
+      maxX: hospX + hw * 0.5 - 6.4,
+      minZ: hospZ - hd * 0.5,
+      maxZ: hospZ + hd * 0.5,
+      yStart: hospY + f1H + 0.13,
+      yEnd: hospY + f1H + 0.13,
+    });
+    // Landing deck at top of stairs on 2nd floor
+    addH(10.8, f1H, -7.2, 6.4, 0.26, 5.6, hospWallMat, false);
+    walkableDecks.push({
+      minX: hospX + 7.6,
+      maxX: hospX + 14.0,
+      minZ: hospZ - 10.0,
+      maxZ: hospZ - 4.4,
+      yStart: hospY + f1H + 0.13,
+      yEnd: hospY + f1H + 0.13,
+    });
+    // Roof + cyan architectural trim band
+    addH(0, totalH + 0.2, 0, hw + 1.0, 0.42, hd + 1.0, hospWallMat, false);
+    addH(0, f1H + 0.05, hd * 0.5 + 0.28, hw + 0.6, 0.45, 0.24, hospTrimMat, false);
+    addH(0, totalH + 0.05, hd * 0.5 + 0.35, hw + 0.8, 0.48, 0.28, hospTrimMat, false);
+
+    // Outer Walls (South +Z has wide 7m Emergency Entrance!)
+    addH(0, totalH * 0.5, -hd * 0.5, hw, totalH, 0.5, hospWallMat);
+    addH(-hw * 0.5, totalH * 0.5, 0, 0.5, totalH, hd, hospWallMat);
+    addH(hw * 0.5, totalH * 0.5, 0, 0.5, totalH, hd, hospWallMat);
+    addH(-hw * 0.5 + 5.2, totalH * 0.5, hd * 0.5, 10.4, totalH, 0.5, hospWallMat);
+    addH(hw * 0.5 - 5.2, totalH * 0.5, hd * 0.5, 10.4, totalH, 0.5, hospWallMat);
+
+    // Big Red Cross Signboard on Roof + Front Canopy
+    const signBox = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.8, 0.5), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3 }));
+    signBox.position.set(0, totalH + 1.8, hd * 0.5 + 0.2);
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.56, 0.62), redCrossMat);
+    crossH.position.set(0, totalH + 1.8, hd * 0.5 + 0.22);
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.56, 2.1, 0.62), redCrossMat);
+    crossV.position.set(0, totalH + 1.8, hd * 0.5 + 0.22);
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.34, 4.6), hospTrimMat);
+    canopy.position.set(0, 3.85, hd * 0.5 + 2.3);
+    hg.add(signBox, crossH, crossV, canopy);
+
+    // Ground Floor Reception / Billing Desk + Waiting Benches + ER Stretcher
+    const recDesk = new THREE.Mesh(new THREE.BoxGeometry(6.8, 1.05, 1.2), hospTrimMat);
+    recDesk.position.set(-1.5, 0.62, 1.4);
+    const benchMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 });
+    const bench1 = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.56, 0.72), benchMat);
+    bench1.position.set(-8.6, 0.42, 4.5);
+    const bench2 = bench1.clone();
+    bench2.position.set(-8.6, 0.42, 1.2);
+    // Ground floor emergency stretcher
+    const erBed = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.8, 2.2), new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.6 }));
+    erBed.position.set(-7.2, 0.55, -5.2);
+    hg.add(recDesk, bench1, bench2, erBed);
+
+    // Walkable Wide Staircase (East side: z=4.2 -> -4.4 rising from y=0.1 -> y=f1H+0.13)
+    const steps = 14;
+    const stairMinX = 8.4;
+    const stairMaxX = 12.8;
+    const stairStartZ = 4.2;
+    const stairEndZ = -4.4;
+    for (let i = 0; i < steps; i++) {
+      const p = i / (steps - 1);
+      const sy = 0.25 + p * (f1H - 0.12);
+      const sz = stairStartZ + p * (stairEndZ - stairStartZ);
+      const stepMesh = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.24, 0.72), concMat);
+      stepMesh.position.set(10.6, sy, sz);
+      stepMesh.castShadow = true;
+      stepMesh.receiveShadow = true;
+      hg.add(stepMesh);
+    }
+    walkableDecks.push({
+      minX: hospX + stairMinX,
+      maxX: hospX + stairMaxX,
+      minZ: hospZ + stairEndZ,
+      maxZ: hospZ + stairStartZ,
+      yStart: hospY + f1H + 0.13,
+      yEnd: hospY + 0.2,
+      slopeAxis: 'z',
+    });
+
+    // 2nd Floor: Operation Theater (OT) (West-North room) + Surgical Table + Bright OT Lamp + 3 Ward/Cabin Beds!
+    const otFloor = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.08, 8.8), otMat);
+    otFloor.position.set(-7.8, f1H + 0.18, -5.0);
+    const otGlassWall = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.6, 8.6), glassMat);
+    otGlassWall.position.set(-2.5, f1H + 1.9, -5.0);
+    const otTable = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.95, 2.35), new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.35, metalness: 0.3 }));
+    otTable.position.set(-7.6, f1H + 0.65, -5.2);
+    const otLamp = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.95, 0.18, 16), new THREE.MeshBasicMaterial({ color: 0xfefce8 }));
+    otLamp.position.set(-7.6, f1H + 3.45, -5.2);
+    hg.add(otFloor, otGlassWall, otTable, otLamp);
+
+    // 2nd Floor Private Ward Beds
+    [-7.5, -2.5, 2.5].forEach((bx) => {
+      const wBed = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.72, 2.4), new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.8 }));
+      wBed.position.set(bx, f1H + 0.52, 5.2);
+      const blanket = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.18, 1.4), hospTrimMat);
+      blanket.position.set(bx, f1H + 0.9, 5.6);
+      hg.add(wBed, blanket);
+    });
+
+    envGroup.add(hg);
+    interiors.push({
+      minX: hospX - hw * 0.5,
+      maxX: hospX + hw * 0.5,
+      minZ: hospZ - hd * 0.5,
+      maxZ: hospZ + hd * 0.5,
+      floorY: hospY,
+      roofY: hospY + totalH,
+      centerX: hospX,
+      centerZ: hospZ,
+    });
+    // Hospital ambulance bay & parked drivable ambulance
+    vehicleSpawns.push({ kind: 'ambulance', x: hospX - 7.5, z: hospZ + hd * 0.5 + 8.5, yaw: Math.PI * 0.5, paintHex: 0xf4f7fb });
+    // Hospital Bots: Doctor, Nurse, Patient
+    npcSpawns.push({ x: hospX - 1.5, z: hospZ + 0.2, y: hospY + 0.2, gender: 'male', name: 'ডা. তানভীর', role: 'doctor' });
+    npcSpawns.push({ x: hospX - 6.8, z: hospZ - 4.4, y: hospY + f1H + 0.15, gender: 'male', name: 'সার্জন রাফি', role: 'doctor' });
+    npcSpawns.push({ x: hospX + 1.8, z: hospZ + 2.8, y: hospY + 0.2, gender: 'female', name: 'নার্স সুমাইয়া', role: 'nurse' });
+    npcSpawns.push({ x: hospX - 4.5, z: hospZ + 5.2, y: hospY + f1H + 0.15, gender: 'female', name: 'রোগী মেহজাবীন', role: 'patient' });
+    buildAtmBooth(hospX + 16.0, hospZ + 12.2, 0, 'হাসপাতাল এটিএম বুথ');
+    registerClear(hospX, hospZ, 28);
+  }
+
+  // 4C. LARGE MOBILE SHOP ("গ্যাজেট ও মোবাইল শপ") at (-36, 80)
+  const mobX = -36;
+  const mobZ = 80;
+  const mobY = rawHeightFn(mobX, mobZ, cfg);
+  {
+    const mw = 16;
+    const md = 13;
+    const mh = 5.4;
+    const mg = new THREE.Group();
+    mg.position.set(mobX, mobY, mobZ);
+    const shopWall = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.42 });
+    const cyanGlow = new THREE.MeshBasicMaterial({ color: 0x06b6d4 });
+    const addM = (lx: number, ly: number, lz: number, sx: number, sy: number, sz: number, mat: THREE.Material, col = true) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
+      m.position.set(lx, ly, lz);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      mg.add(m);
+      if (col) {
+        obstacles.push({ minX: mobX + lx - sx * 0.5, maxX: mobX + lx + sx * 0.5, minZ: mobZ + lz - sz * 0.5, maxZ: mobZ + lz + sz * 0.5, minY: mobY + ly - sy * 0.5, topY: mobY + ly + sy * 0.5 });
+      }
+    };
+    addM(0, 0.1, 0, mw, 0.2, md, marbleMat, false);
+    addM(0, mh + 0.2, 0, mw + 0.8, 0.4, md + 0.8, darkConc, false);
+    addM(0, mh * 0.5, -md * 0.5, mw, mh, 0.45, shopWall);
+    addM(-mw * 0.5, mh * 0.5, 0, 0.45, mh, md, shopWall);
+    addM(mw * 0.5, mh * 0.5, 0, 0.45, mh, md, shopWall);
+    addM(-mw * 0.5 + 2.8, mh * 0.5, md * 0.5, 5.6, mh, 0.45, shopWall);
+    addM(mw * 0.5 - 2.8, mh * 0.5, md * 0.5, 5.6, mh, 0.45, shopWall);
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(10.5, 1.0, 0.35), cyanGlow);
+    sign.position.set(0, mh + 0.8, md * 0.5 + 0.4);
+    mg.add(sign);
+    // Display counters & glowing phone mockups inside
+    [-4.2, 0, 4.2].forEach((cx) => {
+      const counter = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.0, 1.0), darkConc);
+      counter.position.set(cx, 0.6, -2.5);
+      const phoneProp = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.52, 0.06), cyanGlow);
+      phoneProp.position.set(cx, 1.38, -2.5);
+      mg.add(counter, phoneProp);
+    });
+    envGroup.add(mg);
+    interiors.push({ minX: mobX - mw * 0.5, maxX: mobX + mw * 0.5, minZ: mobZ - md * 0.5, maxZ: mobZ + md * 0.5, floorY: mobY, roofY: mobY + mh, centerX: mobX, centerZ: mobZ });
+    npcSpawns.push({ x: mobX, z: mobZ - 4.0, y: mobY + 0.2, gender: 'female', name: 'মোবাইল শপ ম্যানেজার', role: 'vendor' });
+    buildAtmBooth(mobX + 9.5, mobZ + 8.6, 0, 'মোবাইল শপ এটিএম বুথ');
+    registerClear(mobX, mobZ, 15);
+  }
+
+  // 4D. LARGE GUN SHOP / ARMORY ("রয়্যাল আর্মারি ও গান শপ") at (68, 80)
+  const gunX = 68;
+  const gunZ = 80;
+  const gunY = rawHeightFn(gunX, gunZ, cfg);
+  {
+    const gw = 16;
+    const gd = 13;
+    const gh = 5.4;
+    const gg = new THREE.Group();
+    gg.position.set(gunX, gunY, gunZ);
+    const armoryWall = new THREE.MeshStandardMaterial({ color: 0x3f3f46, roughness: 0.72 });
+    const amberGlow = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    const addG = (lx: number, ly: number, lz: number, sx: number, sy: number, sz: number, mat: THREE.Material, col = true) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
+      m.position.set(lx, ly, lz);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      gg.add(m);
+      if (col) {
+        obstacles.push({ minX: gunX + lx - sx * 0.5, maxX: gunX + lx + sx * 0.5, minZ: gunZ + lz - sz * 0.5, maxZ: gunZ + lz + sz * 0.5, minY: gunY + ly - sy * 0.5, topY: gunY + ly + sy * 0.5 });
+      }
+    };
+    addG(0, 0.1, 0, gw, 0.2, gd, darkConc, false);
+    addG(0, gh + 0.2, 0, gw + 0.8, 0.4, gd + 0.8, darkConc, false);
+    addG(0, gh * 0.5, -gd * 0.5, gw, gh, 0.45, armoryWall);
+    addG(-gw * 0.5, gh * 0.5, 0, 0.45, gh, gd, armoryWall);
+    addG(gw * 0.5, gh * 0.5, 0, 0.45, gh, gd, armoryWall);
+    addG(-gw * 0.5 + 2.8, gh * 0.5, gd * 0.5, 5.6, gh, 0.45, armoryWall);
+    addG(gw * 0.5 - 2.8, gh * 0.5, gd * 0.5, 5.6, gh, 0.45, armoryWall);
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(10.5, 1.0, 0.35), amberGlow);
+    sign.position.set(0, gh + 0.8, gd * 0.5 + 0.4);
+    gg.add(sign);
+    // Display counter & Weapon wall racks
+    const gCounter = new THREE.Mesh(new THREE.BoxGeometry(10.6, 1.05, 1.15), woodMat);
+    gCounter.position.set(0, 0.62, -1.6);
+    gg.add(gCounter);
+    [-4.5, -1.5, 1.5, 4.5].forEach((rx) => {
+      const rack = new THREE.Mesh(new THREE.BoxGeometry(1.8, 2.2, 0.3), darkConc);
+      rack.position.set(rx, 2.2, -gd * 0.5 + 0.55);
+      const rifleBar = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.16, 0.14), goldMat);
+      rifleBar.position.set(rx, 2.4, -gd * 0.5 + 0.72);
+      gg.add(rack, rifleBar);
+    });
+    envGroup.add(gg);
+    interiors.push({ minX: gunX - gw * 0.5, maxX: gunX + gw * 0.5, minZ: gunZ - gd * 0.5, maxZ: gunZ + gd * 0.5, floorY: gunY, roofY: gunY + gh, centerX: gunX, centerZ: gunZ });
+    npcSpawns.push({ x: gunX, z: gunZ - 3.6, y: gunY + 0.2, gender: 'male', name: 'আর্মারি ডিলার', role: 'vendor' });
+    buildAtmBooth(gunX - 9.5, gunZ + 8.6, 0, 'আর্মারি এটিএম বুথ');
+    registerClear(gunX, gunZ, 15);
   }
 
   // 5. THREE POLICE STATIONS ("পুলিশ স্টেশন ১, ২, ৩") around the city
@@ -915,10 +1334,18 @@ export function buildViceCityEnvironment(
   return {
     safeHousePos: { x: shX, y: shY + 0.2, z: shZ + 2.5, yaw: 0 },
     safeHouseBedPos: { x: shX - 4.6, y: shY + 0.2, z: shZ + 1.6 },
+    safeHouseSafePos: { x: shX + 5.6, y: shY + 0.2, z: shZ + 1.5 },
     safeHouseDoorId,
     depositPoints,
     policeStations,
     bankCenter: { x: bankX, z: bankZ },
+    bankOfficerPos: { x: bankX, y: bankY + 0.2, z: bankZ + 0.4 },
+    hospitalCenter: { x: hospX, y: hospY + 0.2, z: hospZ },
+    hospitalReceptionPos: { x: hospX - 1.5, y: hospY + 0.2, z: hospZ + 3.0 },
+    hospitalBedRespawnPos: { x: hospX - 7.2, y: hospY + 0.2, z: hospZ - 3.6, yaw: 0 },
+    mobileShopPos: { x: mobX, y: mobY + 0.2, z: mobZ + 0.6 },
+    gunShopPos: { x: gunX, y: gunY + 0.2, z: gunZ + 0.8 },
+    atmPoints,
     cashNodes,
     npcSpawns,
     vehicleSpawns,

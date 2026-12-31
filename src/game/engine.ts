@@ -19,19 +19,47 @@ import {
   TeamId,
   TouchInput,
   VehicleKind,
+  ViceMarker,
+  ViceModalKind,
   WeaponId,
 } from './types';
 import type { MultiplayerClient } from './multiplayer';
 import {
+  MaternityCutsceneRig,
   MorningCutsceneRig,
   WardrobeCutsceneRig,
+  buildMaternityHospitalCutscene,
   buildMorningBedroomCutscene,
   buildSleepingNightCutscene,
   buildWardrobeChangeCutscene,
   createRealisticHumanMesh,
+  updateMaternityHospitalCutscene,
   updateMorningBedroomCutscene,
 } from './humans';
 import { ViceCityRuntimeData, createDetailedVehicleRig } from './viceCityWorld';
+import {
+  AMBULANCE_CALL_FEE,
+  BankAccountState,
+  DEFAULT_POCKET_CAP,
+  GUN_CATALOG,
+  GunBrandTier,
+  HOSPITAL_HEAL_BASE_COST,
+  HOSPITAL_RESPAWN_BILL,
+  PHONE_CATALOG,
+  STORY_COOLDOWN_MS,
+  VICE_TARGET_CASH,
+  WALLET_UPGRADES,
+  createDefaultBankAccount,
+  createDefaultViceSave,
+  exportViceSaveCode,
+  formatTaka,
+  generateAccountNumber,
+  getGunItem,
+  importViceSaveCode,
+  loadViceSave,
+  pushTransaction,
+  saveViceSave,
+} from './viceEconomy';
 import {
   AirdropRig,
   BuildingInterior,
@@ -123,7 +151,7 @@ interface AmbientNpc {
   rig: SoldierRig;
   name: string;
   gender: 'male' | 'female';
-  role: 'citizen' | 'vendor' | 'guard' | 'manager' | 'police';
+  role: 'citizen' | 'vendor' | 'guard' | 'manager' | 'police' | 'doctor' | 'nurse' | 'patient';
   skinHex: string;
   hairHex: number;
   x: number;
@@ -135,6 +163,10 @@ interface AmbientNpc {
   hp: number;
   alive: boolean;
   alerted: boolean;
+  hostile?: boolean;
+  callingPhone?: boolean;
+  callTimer?: number;
+  punchCooldown?: number;
   fireCooldown: number;
   walkCycle: number;
   waitTimer: number;
@@ -232,7 +264,26 @@ export class BattleRoyaleEngine {
   private ambientNpcs: AmbientNpc[] = [];
   private carriedCash = 0;
   private depositedCash = 0;
-  private targetCash = 100000;
+  private targetCash = VICE_TARGET_CASH;
+  private pocketCap = DEFAULT_POCKET_CAP;
+  private walletLevel = 1;
+  private safeCash = 1500;
+  private bankAccount: BankAccountState = createDefaultBankAccount();
+  private ownedPhoneTier = 0;
+  private ownedWeaponTiers: Partial<Record<WeaponId, GunBrandTier>> = { ak47: 1 };
+  private weaponHolstered = true;
+  private injuryPct = 0;
+  private frustrationPct = 12;
+  private energyPct = 92;
+  private storyCooldownUntil = 0;
+  private activeModal: ViceModalKind = null;
+  private phoneOpen = false;
+  private viceSaveTimer = 0;
+  private rescueAmbulanceId: number | null = null;
+  private ambulanceActive = false;
+  private maternityRig: MaternityCutsceneRig | null = null;
+  private maternityActive = false;
+  private maternityTimer = 0;
   private wantedStars = 0;
   private wantedCooldownPct = 0;
   private policeSeenTimer = 0;
@@ -557,15 +608,33 @@ export class BattleRoyaleEngine {
   }
 
   private resetViceCityState(): void {
-    this.carriedCash = 0;
-    this.depositedCash = 0;
+    const saved = loadViceSave();
+    const base = saved ?? createDefaultViceSave();
+    this.carriedCash = base.carriedCash;
+    this.safeCash = base.safeCash;
+    this.pocketCap = base.pocketCap || DEFAULT_POCKET_CAP;
+    this.walletLevel = base.walletLevel || 1;
+    this.bankAccount = base.bankAccount ?? createDefaultBankAccount();
+    this.ownedPhoneTier = base.ownedPhoneTier ?? 0;
+    this.ownedWeaponTiers = base.ownedWeaponTiers ?? { ak47: 1 };
+    this.weaponHolstered = true; // Always start empty-handed naturally in Vice City
+    this.injuryPct = base.injuryPct ?? 0;
+    this.frustrationPct = base.frustrationPct ?? 12;
+    this.energyPct = base.energyPct ?? 92;
+    this.storyCooldownUntil = base.storyCooldownUntil ?? 0;
+    this.depositedCash = this.safeCash + (this.bankAccount.opened ? this.bankAccount.balance : 0);
     this.wantedStars = 0;
     this.wantedCooldownPct = 0;
     this.policeSeenTimer = 0;
     this.policeSpawnTimer = 0;
-    this.taskCompleted = false;
+    this.taskCompleted = Boolean(base.taskCompleted || this.depositedCash >= this.targetCash);
     this.oxygenPct = 100;
     this.flyVerticalInput = 0;
+    this.activeModal = null;
+    this.phoneOpen = false;
+    this.ambulanceActive = false;
+    this.rescueAmbulanceId = null;
+    this.exitMaternityCutscene(true);
     this.exitStory(true);
     if (this.viceData) {
       for (const cn of this.viceData.cashNodes) {
@@ -573,6 +642,80 @@ export class BattleRoyaleEngine {
         cn.mesh.visible = true;
       }
     }
+  }
+
+  private persistViceSave(): void {
+    if (this.mapConfig.id !== 'vice_city' || this.isMultiplayer) return;
+    const p = this.getPlayer();
+    const save = createDefaultViceSave();
+    save.playerX = p ? p.x : -62;
+    save.playerZ = p ? p.z : 96;
+    save.playerYaw = p ? p.yaw : 0;
+    save.carriedCash = Math.round(this.carriedCash);
+    save.safeCash = Math.round(this.safeCash);
+    save.pocketCap = this.pocketCap;
+    save.walletLevel = this.walletLevel;
+    save.bankAccount = this.bankAccount;
+    save.ownedPhoneTier = this.ownedPhoneTier;
+    save.ownedWeaponTiers = this.ownedWeaponTiers;
+    save.weaponReserveAmmo = p ? { ...p.reserve } : save.weaponReserveAmmo;
+    save.activeWeaponId = p ? p.weaponId : 'ak47';
+    save.weaponHolstered = this.weaponHolstered;
+    save.hp = p ? Math.round(p.hp) : 100;
+    save.injuryPct = Math.round(this.injuryPct);
+    save.frustrationPct = Math.round(this.frustrationPct);
+    save.energyPct = Math.round(this.energyPct);
+    save.storyCooldownUntil = this.storyCooldownUntil;
+    save.taskCompleted = this.taskCompleted;
+    saveViceSave(save);
+  }
+
+  private syncTotalProgress(): void {
+    this.depositedCash = this.safeCash + (this.bankAccount.opened ? this.bankAccount.balance : 0);
+    if (!this.taskCompleted && this.depositedCash >= this.targetCash) {
+      this.taskCompleted = true;
+      this.showNote('অভিনন্দন! লক্ষ্য পূরণ হয়েছে: ৳১,০০,০০০+ সঞ্চিত!');
+    }
+  }
+
+  private spendFromAccountOrPocket(amount: number, label: string, source: 'shop' | 'hospital' | 'phone'): boolean {
+    if (this.bankAccount.opened && this.bankAccount.balance >= amount) {
+      this.bankAccount.balance -= amount;
+      this.bankAccount = pushTransaction(this.bankAccount, label, -amount, source);
+      this.syncTotalProgress();
+      this.persistViceSave();
+      return true;
+    }
+    if (this.carriedCash >= amount) {
+      this.carriedCash -= amount;
+      this.persistViceSave();
+      return true;
+    }
+    if (this.safeCash >= amount) {
+      this.safeCash -= amount;
+      this.syncTotalProgress();
+      this.persistViceSave();
+      return true;
+    }
+    this.showNote(`পর্যাপ্ত টাকা নেই! প্রয়োজন ${formatTaka(amount)} (ব্যাংক বা পকেট চেক করুন)`);
+    return false;
+  }
+
+  private addPocketCash(amount: number, reason: string): number {
+    const space = Math.max(0, this.pocketCap - this.carriedCash);
+    if (space <= 0) {
+      this.showNote(`পকেট ভর্তি! (সর্বোচ্চ ${formatTaka(this.pocketCap)}) আগে ব্যাংকে বা সিন্দুকে জমা দিন!`);
+      return 0;
+    }
+    const gained = Math.min(amount, space);
+    this.carriedCash += gained;
+    if (gained < amount) {
+      this.showNote(`${reason}: +${formatTaka(gained)} নেওয়া গেছে (পকেট ভর্তি! বাকি টাকা নিতে আগে জমা দিন)`);
+    } else {
+      this.showNote(`${reason}: +${formatTaka(gained)}`);
+    }
+    this.persistViceSave();
+    return gained;
   }
 
   private clearEntities(): void {
@@ -720,9 +863,24 @@ export class BattleRoyaleEngine {
           : sp.role === 'guard'
             ? 0x2b332e
             : sp.role === 'manager'
-              ? 0x262930
-              : casualShirts[nid % casualShirts.length];
-      const pantsHex = sp.role === 'police' ? 0x162438 : sp.gender === 'female' ? 0x2b3648 : 0x252a32;
+              ? 0x1e293b
+              : sp.role === 'doctor'
+                ? 0xf8fafc
+                : sp.role === 'nurse'
+                  ? 0x7dd3fc
+                  : sp.role === 'patient'
+                    ? 0x93c5fd
+                    : casualShirts[nid % casualShirts.length];
+      const pantsHex =
+        sp.role === 'police'
+          ? 0x162438
+          : sp.role === 'doctor'
+            ? 0x334155
+            : sp.role === 'nurse'
+              ? 0xe2e8f0
+              : sp.gender === 'female'
+                ? 0x2b3648
+                : 0x252a32;
       const skinHex = skinPalette[nid % skinPalette.length];
       const hairHex = hairPalette[nid % hairPalette.length];
 
@@ -735,10 +893,10 @@ export class BattleRoyaleEngine {
         pantsHex,
         skinHex,
         hairHex,
-        facialHair: sp.gender === 'male' && sp.role !== 'guard' && nid % 2 === 0,
+        facialHair: sp.gender === 'male' && sp.role !== 'guard' && sp.role !== 'doctor' && nid % 2 === 0,
       });
       rig.teamRing.visible = isArmed;
-      const y = groundHeightAt(sp.x, sp.z, this.mapConfig);
+      const y = sp.y !== undefined ? sp.y : groundHeightAt(sp.x, sp.z, this.mapConfig);
       rig.group.position.set(sp.x, y, sp.z);
       rig.group.rotation.y = Math.random() * Math.PI * 2;
       this.scene.add(rig.group);
@@ -910,6 +1068,26 @@ export class BattleRoyaleEngine {
 
     this.practiceMode = totalEnemies === 0;
     this.totalAliveStart = this.combatants.length;
+
+    // Apply Vice City saved player state (position, ammo, holster, HP) cleanly
+    if (this.mapConfig.id === 'vice_city' && !this.isMultiplayer) {
+      const p = this.getPlayer();
+      const saved = loadViceSave();
+      if (p) {
+        if (saved) {
+          p.x = saved.playerX;
+          p.z = saved.playerZ;
+          p.y = Math.max(this.mapConfig.waterY, groundHeightAt(p.x, p.z, this.mapConfig));
+          p.yaw = saved.playerYaw;
+          p.hp = THREE.MathUtils.clamp(saved.hp || 100, 25, p.maxHp);
+          if (saved.weaponReserveAmmo) {
+            p.reserve = { ...p.reserve, ...saved.weaponReserveAmmo };
+          }
+          if (saved.activeWeaponId) p.weaponId = saved.activeWeaponId;
+        }
+        if (p.rig.weaponGroup) p.rig.weaponGroup.visible = !this.weaponHolstered;
+      }
+    }
   }
 
   public setMap(mapId: MapId): void {
@@ -1290,11 +1468,370 @@ export class BattleRoyaleEngine {
 
   public selectWeapon(id: WeaponId): void {
     const p = this.getPlayer();
-    if (!p || !p.alive || p.weaponId === id) return;
+    if (!p || !p.alive) return;
+    if (this.mapConfig.id === 'vice_city' && !this.isMultiplayer) {
+      if (!this.ownedWeaponTiers[id]) {
+        this.showNote('এই অস্ত্রটি আগে গান শপ থেকে কিনে নিন!');
+        return;
+      }
+      this.weaponHolstered = false;
+      if (p.rig.weaponGroup) p.rig.weaponGroup.visible = true;
+    }
+    if (p.weaponId === id) {
+      this.emitHud();
+      return;
+    }
     p.weaponId = id;
     p.reloadTimer = 0;
     this.audio.playReloadClick();
     this.emitHud();
+  }
+
+  public toggleHolster(): void {
+    const p = this.getPlayer();
+    if (!p || !p.alive) return;
+    this.weaponHolstered = !this.weaponHolstered;
+    if (p.rig.weaponGroup) p.rig.weaponGroup.visible = !this.weaponHolstered;
+    this.showNote(this.weaponHolstered ? 'অস্ত্র খাপে রাখা হয়েছে — এখন হাত খালি' : `হাতে নেওয়া হয়েছে: ${WEAPONS[p.weaponId].name}`);
+    this.persistViceSave();
+    this.emitHud();
+  }
+
+  public setPhoneOpen(open: boolean): void {
+    if (open && this.ownedPhoneTier <= 0) {
+      this.showNote('প্রথমে মোবাইল শপ থেকে একটি ফোন কিনুন!');
+      return;
+    }
+    this.phoneOpen = open;
+    if (open && document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock();
+    }
+    this.emitHud();
+  }
+
+  public closeViceModal(): void {
+    this.activeModal = null;
+    this.emitHud();
+  }
+
+  public openBankAccount(name: string, pin: string, initialDeposit: number): boolean {
+    const cleanName = name.trim();
+    const cleanPin = pin.replace(/\D/g, '').slice(0, 4);
+    if (cleanName.length < 2) {
+      this.showNote('অনুগ্রহ করে সঠিক নাম লিখুন');
+      return false;
+    }
+    if (cleanPin.length !== 4) {
+      this.showNote('৪ সংখ্যার একটি PIN সেট করুন');
+      return false;
+    }
+    const dep = Math.max(0, Math.min(Math.round(initialDeposit), this.carriedCash));
+    const accNo = generateAccountNumber();
+    this.carriedCash -= dep;
+    this.bankAccount = {
+      opened: true,
+      accountName: cleanName,
+      accountNumber: accNo,
+      pin: cleanPin,
+      balance: dep,
+      cardLast4: accNo.slice(-4),
+      transactions: [],
+    };
+    if (dep > 0) {
+      this.bankAccount = pushTransaction(this.bankAccount, 'প্রাথমিক জমা (ব্যাংক)', dep, 'bank');
+    }
+    this.syncTotalProgress();
+    this.persistViceSave();
+    this.audio.playHealComplete();
+    this.showNote(`অভিনন্দন! ব্যাংক অ্যাকাউন্ট চালু হয়েছে (${accNo})`);
+    this.emitHud();
+    return true;
+  }
+
+  public bankDeposit(amount: number, source: 'bank' | 'atm' = 'bank'): boolean {
+    if (!this.bankAccount.opened) {
+      this.showNote('আগে ব্যাংক অফিসারের কাছ থেকে অ্যাকাউন্ট খুলুন!');
+      return false;
+    }
+    const amt = Math.min(Math.round(amount), this.carriedCash);
+    if (amt <= 0) {
+      this.showNote('পকেটে জমা দেওয়ার মতো টাকা নেই');
+      return false;
+    }
+    this.carriedCash -= amt;
+    this.bankAccount.balance += amt;
+    this.bankAccount = pushTransaction(
+      this.bankAccount,
+      source === 'atm' ? 'এটিএম জমা' : 'ব্যাংক কাউন্টার জমা',
+      amt,
+      source,
+    );
+    this.syncTotalProgress();
+    this.persistViceSave();
+    this.audio.playHealComplete();
+    this.showNote(`${formatTaka(amt)} ব্যাংকে জমা হয়েছে!`);
+    this.emitHud();
+    return true;
+  }
+
+  public bankWithdraw(amount: number, pin?: string): boolean {
+    if (!this.bankAccount.opened) return false;
+    if (pin !== undefined && pin !== this.bankAccount.pin) {
+      this.showNote('ভুল PIN নম্বর!');
+      return false;
+    }
+    const space = Math.max(0, this.pocketCap - this.carriedCash);
+    if (space <= 0) {
+      this.showNote(`পকেট ভর্তি! (সর্বোচ্চ ${formatTaka(this.pocketCap)})`);
+      return false;
+    }
+    const amt = Math.min(Math.round(amount), this.bankAccount.balance, space);
+    if (amt <= 0) {
+      this.showNote('ব্যাংকে পর্যাপ্ত ব্যালেন্স নেই');
+      return false;
+    }
+    this.bankAccount.balance -= amt;
+    this.carriedCash += amt;
+    this.bankAccount = pushTransaction(this.bankAccount, 'এটিএম উত্তোলন', -amt, 'atm');
+    this.syncTotalProgress();
+    this.persistViceSave();
+    this.audio.playReloadClick();
+    this.showNote(`${formatTaka(amt)} পকেটে উত্তোলন হয়েছে`);
+    this.emitHud();
+    return true;
+  }
+
+  public safeDeposit(amount: number): boolean {
+    const amt = Math.min(Math.round(amount), this.carriedCash);
+    if (amt <= 0) {
+      this.showNote('পকেটে জমা দেওয়ার মতো টাকা নেই');
+      return false;
+    }
+    this.carriedCash -= amt;
+    this.safeCash += amt;
+    this.syncTotalProgress();
+    this.persistViceSave();
+    this.audio.playHealComplete();
+    this.showNote(`বাড়ির সিন্দুকে ${formatTaka(amt)} নিরাপদে জমা হয়েছে!`);
+    this.emitHud();
+    return true;
+  }
+
+  public safeWithdraw(amount: number): boolean {
+    const space = Math.max(0, this.pocketCap - this.carriedCash);
+    if (space <= 0) {
+      this.showNote(`পকেট ভর্তি! (সর্বোচ্চ ${formatTaka(this.pocketCap)})`);
+      return false;
+    }
+    const amt = Math.min(Math.round(amount), this.safeCash, space);
+    if (amt <= 0) {
+      this.showNote('সিন্দুকে পর্যাপ্ত টাকা নেই');
+      return false;
+    }
+    this.safeCash -= amt;
+    this.carriedCash += amt;
+    this.syncTotalProgress();
+    this.persistViceSave();
+    this.showNote(`সিন্দুক থেকে ${formatTaka(amt)} নেওয়া হয়েছে`);
+    this.emitHud();
+    return true;
+  }
+
+  public buyPhone(tier: number): boolean {
+    const def = PHONE_CATALOG.find((x) => x.tier === tier);
+    if (!def) return false;
+    if (this.ownedPhoneTier >= tier) {
+      this.showNote('এই ফোন বা এর চেয়ে উন্নত মডেল ইতিমধ্যে আপনার কাছে আছে');
+      return false;
+    }
+    if (!this.spendFromAccountOrPocket(def.price, `মোবাইল: ${def.name}`, 'shop')) return false;
+    this.ownedPhoneTier = tier;
+    this.audio.playHealComplete();
+    this.showNote(`${def.name} কেনা হয়েছে! এখন 'ফোন' বাটন দিয়ে কল ও ব্যাংকিং করুন।`);
+    this.persistViceSave();
+    this.emitHud();
+    return true;
+  }
+
+  public buyWalletUpgrade(level: number): boolean {
+    const def = WALLET_UPGRADES.find((w) => w.level === level);
+    if (!def || this.walletLevel >= level) return false;
+    if (!this.spendFromAccountOrPocket(def.price, `ওয়ালেট আপগ্রেড: ${def.label}`, 'shop')) return false;
+    this.walletLevel = level;
+    this.pocketCap = def.cap;
+    this.audio.playHealComplete();
+    this.showNote(`পকেট লিমিট বেড়ে এখন ${formatTaka(def.cap)}!`);
+    this.persistViceSave();
+    this.emitHud();
+    return true;
+  }
+
+  public buyGun(weaponId: WeaponId, tier: GunBrandTier): boolean {
+    const item = getGunItem(weaponId, tier);
+    if (!item) return false;
+    const owned = this.ownedWeaponTiers[weaponId] ?? 0;
+    if (owned >= tier) {
+      this.selectWeapon(weaponId);
+      return true;
+    }
+    if (!this.spendFromAccountOrPocket(item.price, `অস্ত্র: ${item.name}`, 'shop')) return false;
+    this.ownedWeaponTiers[weaponId] = tier;
+    const p = this.getPlayer();
+    if (p) {
+      p.reserve[weaponId] += item.ammoBundleQty;
+      p.weaponId = weaponId;
+      this.weaponHolstered = false;
+      if (p.rig.weaponGroup) p.rig.weaponGroup.visible = true;
+    }
+    this.audio.playHealComplete();
+    this.showNote(`${item.name} (${item.qualityLabel}) কেনা হয়েছে!`);
+    this.persistViceSave();
+    this.emitHud();
+    return true;
+  }
+
+  public buyAmmo(weaponId: WeaponId): boolean {
+    const ownedTier = this.ownedWeaponTiers[weaponId] ?? 1;
+    const item = getGunItem(weaponId, ownedTier) ?? GUN_CATALOG.find((g) => g.weaponId === weaponId);
+    if (!item) return false;
+    if (!this.spendFromAccountOrPocket(item.ammoBundlePrice, `গুলি: ${item.name}`, 'shop')) return false;
+    const p = this.getPlayer();
+    if (p) p.reserve[weaponId] += item.ammoBundleQty;
+    this.audio.playReloadClick();
+    this.showNote(`+${item.ammoBundleQty} গুলি যোগ হয়েছে (${WEAPONS[weaponId].name})`);
+    this.persistViceSave();
+    this.emitHud();
+    return true;
+  }
+
+  public getHospitalBillCost(): number {
+    const base = HOSPITAL_HEAL_BASE_COST + Math.round(this.injuryPct * 6);
+    return this.ownedPhoneTier >= 4 ? Math.round(base * 0.8) : base;
+  }
+
+  public healAtHospital(): boolean {
+    const p = this.getPlayer();
+    if (!p) return false;
+    const cost = this.getHospitalBillCost();
+    if (!this.spendFromAccountOrPocket(cost, 'হাসপাতাল চিকিৎসা বিল', 'hospital')) return false;
+    p.hp = p.maxHp;
+    p.isBleeding = false;
+    p.bleedRate = 0;
+    this.injuryPct = 0;
+    this.frustrationPct = Math.max(0, this.frustrationPct - 40);
+    this.energyPct = Math.min(100, this.energyPct + 35);
+    this.audio.playHealComplete();
+    this.showNote(`চিকিৎসা সম্পন্ন! (${formatTaka(cost)}) সব গভীর ইনজুরি সেরে গেছে।`);
+    this.activeModal = null;
+    this.persistViceSave();
+    this.emitHud();
+    return true;
+  }
+
+  public callEmergencyService(service: 'ambulance' | 'police' | 'bank'): void {
+    const p = this.getPlayer();
+    if (!p || !this.viceData) return;
+    if (service === 'bank') {
+      const bal = this.bankAccount.opened ? formatTaka(this.bankAccount.balance) : 'অ্যাকাউন্ট খোলা হয়নি';
+      this.showNote(`ব্যাংক হেল্পলাইন: ব্যালেন্স ${bal} | সিন্দুক ${formatTaka(this.safeCash)}`);
+      return;
+    }
+    if (service === 'police') {
+      this.showNote('পুলিশ কন্ট্রোল রুম: আপনার লোকেশন নথিভুক্ত হয়েছে। শান্ত থাকুন।');
+      return;
+    }
+    if (AMBULANCE_CALL_FEE > 0 && (this.bankAccount.balance >= AMBULANCE_CALL_FEE || this.carriedCash >= AMBULANCE_CALL_FEE)) {
+      this.spendFromAccountOrPocket(AMBULANCE_CALL_FEE, 'অ্যাম্বুলেন্স সার্ভিস কল', 'phone');
+    }
+    this.dispatchAmbulanceTo(p.x, p.z);
+    this.phoneOpen = false;
+    this.emitHud();
+  }
+
+  private dispatchAmbulanceTo(tx: number, tz: number): void {
+    const amb = this.vehicles.find((v) => v.kind === 'ambulance' && v.driverId === null);
+    if (!amb) {
+      this.showNote('সব অ্যাম্বুলেন্স এখন ব্যস্ত — কিছুক্ষণ পর চেষ্টা করুন');
+      return;
+    }
+    this.rescueAmbulanceId = amb.id;
+    this.ambulanceActive = true;
+    amb.aiTraffic = false;
+    const dist = Math.hypot(amb.x - tx, amb.z - tz);
+    if (dist > 95) {
+      const ang = Math.atan2(amb.z - tz, amb.x - tx);
+      amb.x = tx + Math.cos(ang) * 48;
+      amb.z = tz + Math.sin(ang) * 48;
+      amb.y = groundHeightAt(amb.x, amb.z, this.mapConfig);
+    }
+    this.audio.playAirdropHorn();
+    this.showNote('অ্যাম্বুলেন্স সাইরেন বাজিয়ে আপনার লোকেশনে আসছে!');
+  }
+
+  public sleepAtSafeHouseBed(): void {
+    const p = this.getPlayer();
+    if (!p) return;
+    p.hp = Math.min(p.maxHp - this.injuryPct * 0.55, p.hp + 35);
+    this.frustrationPct = Math.max(0, this.frustrationPct - 55);
+    this.energyPct = 100;
+    this.audio.playHealComplete();
+    this.showNote('আরামদায়ক বিশ্রাম শেষ — এনার্জি ১০০% ও স্ট্রেস কমেছে!');
+    this.persistViceSave();
+    this.emitHud();
+  }
+
+  public startMaternityCutscene(): void {
+    if (!this.viceData) return;
+    this.activeModal = null;
+    this.phoneOpen = false;
+    this.maternityActive = true;
+    this.maternityTimer = 0;
+    if (this.maternityRig) this.scene.remove(this.maternityRig.group);
+    const h = this.viceData.hospitalReceptionPos;
+    this.maternityRig = buildMaternityHospitalCutscene(h.x + 1.5, h.y, h.z + 2.5);
+    this.scene.add(this.maternityRig.group);
+    this.emitHud();
+  }
+
+  public exitMaternityCutscene(silent = false): void {
+    this.maternityActive = false;
+    this.maternityTimer = 0;
+    if (this.maternityRig) {
+      this.scene.remove(this.maternityRig.group);
+      this.maternityRig = null;
+    }
+    if (!silent) {
+      this.showNote('হাসপাতালের বিশেষ দৃশ্য শেষ হয়েছে');
+      this.emitHud();
+    }
+  }
+
+  public exportSaveBackupString(): string {
+    this.persistViceSave();
+    const cur = loadViceSave() ?? createDefaultViceSave();
+    return exportViceSaveCode(cur);
+  }
+
+  public importSaveBackupString(code: string): boolean {
+    const parsed = importViceSaveCode(code);
+    if (!parsed) {
+      this.showNote('ব্যাকআপ কোড সঠিক নয়!');
+      return false;
+    }
+    saveViceSave(parsed);
+    this.resetViceCityState();
+    const p = this.getPlayer();
+    if (p) {
+      p.x = parsed.playerX;
+      p.z = parsed.playerZ;
+      p.y = groundHeightAt(p.x, p.z, this.mapConfig);
+      p.yaw = parsed.playerYaw;
+      p.hp = parsed.hp;
+      if (parsed.weaponReserveAmmo) p.reserve = { ...p.reserve, ...parsed.weaponReserveAmmo };
+    }
+    this.showNote('ব্যাকআপ সেভ সফলভাবে রিস্টোর হয়েছে!');
+    this.emitHud();
+    return true;
   }
 
   public triggerReload(): void {
@@ -1377,7 +1914,19 @@ export class BattleRoyaleEngine {
     this.sunLight.intensity = this.mapConfig.sunIntensity;
     this.hemiLight.intensity = 0.88;
     if (!silent) {
-      this.showNote('গল্পের দৃশ্য শেষ হয়েছে — আপনি আবার শহর ঘুরতে পারেন!');
+      // Completing companion recovery heals deep injury, relieves frustration, boosts energy & sets 5-min cooldown
+      const pHeal = this.getPlayer();
+      if (pHeal) {
+        pHeal.hp = pHeal.maxHp;
+        pHeal.isBleeding = false;
+        pHeal.bleedRate = 0;
+      }
+      this.injuryPct = 0;
+      this.frustrationPct = 0;
+      this.energyPct = 100;
+      this.storyCooldownUntil = Date.now() + STORY_COOLDOWN_MS;
+      this.persistViceSave();
+      this.showNote('গভীর ইনজুরি সেরেছে, স্ট্রেস দূর হয়েছে ও এনার্জি ১০০%! (পরবর্তী ৫ মিনিট পর)');
       this.emitHud();
     }
   }
@@ -1444,6 +1993,14 @@ export class BattleRoyaleEngine {
   private startCompanionStory(npc: AmbientNpc): void {
     const p = this.getPlayer();
     if (!p || !this.viceData) return;
+    const remMs = this.storyCooldownUntil - Date.now();
+    if (remMs > 0) {
+      const remSec = Math.ceil(remMs / 1000);
+      const mins = Math.floor(remSec / 60);
+      const secs = remSec % 60;
+      this.showNote(`একটু বিশ্রাম নিন! পরবর্তী রিকভারি দৃশ্য ${mins}:${secs.toString().padStart(2, '0')} পরে চালু হবে।`);
+      return;
+    }
     this.storyActive = true;
     this.storyPartner = npc;
     this.mouseDown = false;
@@ -1709,47 +2266,126 @@ export class BattleRoyaleEngine {
     const p = this.getPlayer();
     if (!p || !p.alive || p.inVehicleId !== null || this.storyActive) return;
 
-    // 0. Vice City Interactions (Bank Cash, Deposit Cash, Female Companion Story)
+    // 0. Vice City Interactions (Bank Cash, Safe, Bank Officer, ATM, Shops, Hospital, Bed, Pickpocket, Companion)
     if (this.mapConfig.id === 'vice_city' && this.viceData) {
-      // 0a. Loot cash stacks inside Central Bank
+      // 0a. Loot cash stacks inside Central Bank (respects pocketCap!)
       for (const cn of this.viceData.cashNodes) {
         if (!cn.taken && Math.hypot(p.x - cn.x, p.z - cn.z) < 3.4) {
+          const space = Math.max(0, this.pocketCap - this.carriedCash);
+          if (space <= 0) {
+            this.showNote(`পকেট ভর্তি! (সর্বোচ্চ ${formatTaka(this.pocketCap)}) আগে ব্যাংকে বা সিন্দুকে জমা দিন!`);
+            this.emitHud();
+            return;
+          }
           cn.taken = true;
           cn.mesh.visible = false;
           this.carriedCash += cn.amount;
           this.wantedStars = Math.max(this.wantedStars, 2);
           this.wantedCooldownPct = 0;
           this.policeSeenTimer = 0;
+          this.frustrationPct = Math.min(100, this.frustrationPct + 12);
           for (const n of this.ambientNpcs) {
             if (n.role === 'guard' || n.role === 'manager' || n.role === 'police') n.alerted = true;
           }
           this.audio.playAirdropHorn();
-          this.showNote(`+৳${cn.amount.toLocaleString()} ব্যাংক থেকে লুট! পুলিশের চোখ ফাঁকি দিয়ে টাকা জমা দিন!`);
+          this.showNote(`+${formatTaka(cn.amount)} ব্যাংক থেকে লুট! দ্রুত পালিয়ে নিরাপদে জমা দিন!`);
+          this.persistViceSave();
           this.emitHud();
           return;
         }
       }
 
-      // 0b. Deposit carried cash at Second Bank or Safe House
+      // 0b. Bank Officer Account Opening / Banking Desk
+      if (Math.hypot(p.x - this.viceData.bankOfficerPos.x, p.z - this.viceData.bankOfficerPos.z) < 4.0) {
+        this.activeModal = 'bank_account';
+        if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
+        this.emitHud();
+        return;
+      }
+
+      // 0c. ATM Booths
+      for (const atm of this.viceData.atmPoints) {
+        if (Math.hypot(p.x - atm.x, p.z - atm.z) < 3.4) {
+          this.activeModal = 'atm';
+          if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
+          this.emitHud();
+          return;
+        }
+      }
+
+      // 0d. Safe House Safe Box / Vault
+      if (Math.hypot(p.x - this.viceData.safeHouseSafePos.x, p.z - this.viceData.safeHouseSafePos.z) < 3.6) {
+        this.activeModal = 'safehouse_safe';
+        if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
+        this.emitHud();
+        return;
+      }
+
+      // 0e. Safe House Bed Quick Sleep
+      if (Math.hypot(p.x - this.viceData.safeHouseBedPos.x, p.z - this.viceData.safeHouseBedPos.z) < 3.2) {
+        this.sleepAtSafeHouseBed();
+        return;
+      }
+
+      // 0f. Mobile Shop
+      if (Math.hypot(p.x - this.viceData.mobileShopPos.x, p.z - this.viceData.mobileShopPos.z) < 4.2) {
+        this.activeModal = 'mobile_shop';
+        if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
+        this.emitHud();
+        return;
+      }
+
+      // 0g. Gun Shop / Armory
+      if (Math.hypot(p.x - this.viceData.gunShopPos.x, p.z - this.viceData.gunShopPos.z) < 4.2) {
+        this.activeModal = 'gun_shop';
+        if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
+        this.emitHud();
+        return;
+      }
+
+      // 0h. Hospital Reception & Billing
+      if (Math.hypot(p.x - this.viceData.hospitalReceptionPos.x, p.z - this.viceData.hospitalReceptionPos.z) < 4.5) {
+        this.activeModal = 'hospital_reception';
+        if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
+        this.emitHud();
+        return;
+      }
+
+      // 0i. Second Deposit Bank (quick deposit)
       if (this.carriedCash > 0) {
         for (const dp of this.viceData.depositPoints) {
           if (Math.hypot(p.x - dp.x, p.z - dp.z) < 4.5) {
-            this.depositedCash += this.carriedCash;
-            this.carriedCash = 0;
-            this.audio.playHealComplete();
-            if (!this.taskCompleted && this.depositedCash >= this.targetCash) {
-              this.taskCompleted = true;
-              this.showNote('অভিনন্দন! টাস্ক-১ সম্পন্ন (৳১,০০,০০০ জমা) — শহরের জীবন চালিয়ে যান!');
-            } else {
-              this.showNote(`৳${this.depositedCash.toLocaleString()} / ৳১,০০,০০০ ব্যাংকে জমা হয়েছে!`);
-            }
-            this.emitHud();
+            this.bankAccount.opened ? this.bankDeposit(this.carriedCash, 'bank') : this.safeDeposit(this.carriedCash);
             return;
           }
         }
       }
 
-      // 0c. Talk to any nearby female companion -> launch visual story cutscene!
+      // 0j. Pickpocket nearby citizen (male/vendor/non-police)
+      let nearCitizen: AmbientNpc | null = null;
+      let bestCD = 2.9;
+      for (const n of this.ambientNpcs) {
+        if (!n.alive || (n.role !== 'citizen' && n.role !== 'vendor')) continue;
+        const d = Math.hypot(p.x - n.x, p.z - n.z);
+        if (d < bestCD) {
+          bestCD = d;
+          nearCitizen = n;
+        }
+      }
+      if (nearCitizen && nearCitizen.gender === 'male') {
+        const gain = 180 + Math.floor(Math.random() * 290);
+        this.addPocketCash(gain, `${nearCitizen.name}-এর পকেট থেকে`);
+        if (Math.random() < 0.45) {
+          nearCitizen.hostile = true;
+          nearCitizen.alerted = true;
+          this.showNote(`${nearCitizen.name} টের পেয়ে গেছে! সে তেড়ে আসছে!`);
+        }
+        this.frustrationPct = Math.min(100, this.frustrationPct + 6);
+        this.emitHud();
+        return;
+      }
+
+      // 0k. Talk to any nearby female companion -> launch visual story recovery cutscene (5-min cooldown)!
       const partner = this.findNearestCompanion(p.x, p.z, 3.8);
       if (partner) {
         this.startCompanionStory(partner);
@@ -2026,6 +2662,10 @@ export class BattleRoyaleEngine {
   private fireWeapon(shooter: Combatant, aimDirX: number, aimDirY: number, aimDirZ: number): void {
     const def = WEAPONS[shooter.weaponId];
     if (shooter.fireCooldown > 0 || shooter.reloadTimer > 0 || shooter.inVehicleId !== null) return;
+    if (shooter.isPlayer && this.mapConfig.id === 'vice_city' && !this.isMultiplayer && this.weaponHolstered) {
+      this.showNote('হাত খালি! গুলি করতে আগে অস্ত্র বের করুন (G বা হোলস্টার বাটন)');
+      return;
+    }
     if (shooter.mag[shooter.weaponId] <= 0) {
       this.startReload(shooter);
       return;
@@ -2166,12 +2806,45 @@ export class BattleRoyaleEngine {
       this.timeSinceDamage = 0;
       this.damageBlocked += Math.round(absorbed);
       this.damageVignette = Math.min(1, this.damageVignette + 0.65);
+      if (this.mapConfig.id === 'vice_city' && !this.isMultiplayer) {
+        this.injuryPct = Math.min(85, this.injuryPct + finalDmg * 0.48);
+        this.frustrationPct = Math.min(100, this.frustrationPct + 5);
+        this.energyPct = Math.max(10, this.energyPct - 2.5);
+      }
     }
 
     if (victim.hp <= 0) this.eliminate(victim, attacker, def.name, isHeadshot);
   }
 
   private eliminate(victim: Combatant, killer: Combatant | null, weaponName: string, isHeadshot: boolean): void {
+    // In Vice City story map, player is rescued by ambulance & wakes up at Hospital Bed instead of match over
+    if (victim.isPlayer && this.mapConfig.id === 'vice_city' && !this.isMultiplayer && this.viceData) {
+      if (victim.inVehicleId !== null) {
+        const v = this.vehicles.find((vh) => vh.id === victim.inVehicleId);
+        if (v) v.driverId = null;
+        victim.inVehicleId = null;
+      }
+      const hb = this.viceData.hospitalBedRespawnPos;
+      victim.x = hb.x;
+      victim.y = hb.y;
+      victim.z = hb.z;
+      victim.yaw = hb.yaw;
+      victim.hp = 85;
+      victim.isBleeding = false;
+      victim.bleedRate = 0;
+      this.wantedStars = 0;
+      this.wantedCooldownPct = 0;
+      for (const n of this.ambientNpcs) n.alerted = false;
+      this.injuryPct = Math.min(45, Math.max(18, this.injuryPct * 0.6));
+      this.energyPct = 70;
+      const paid = Math.min(HOSPITAL_RESPAWN_BILL, this.bankAccount.balance + this.carriedCash + this.safeCash);
+      if (paid > 0) this.spendFromAccountOrPocket(paid, 'জরুরি অ্যাম্বুলেন্স ও হাসপাতাল বিল', 'hospital');
+      this.audio.playHealComplete();
+      this.showNote(`অ্যাম্বুলেন্স আপনাকে হাসপাতালে এনেছে! জরুরি বিল ${formatTaka(paid)}`);
+      this.persistViceSave();
+      this.emitHud();
+      return;
+    }
     victim.alive = false;
     victim.rig.group.visible = false;
     if (victim.inVehicleId !== null) {
@@ -2593,11 +3266,23 @@ export class BattleRoyaleEngine {
     }
 
     const player = this.getPlayer();
-    if (player && player.alive && !this.storyActive) this.updatePlayer(player, dt);
+    if (this.maternityActive && this.maternityRig) {
+      this.maternityTimer += dt;
+      updateMaternityHospitalCutscene(this.maternityRig, this.maternityTimer);
+      if (this.maternityTimer >= 15.0) this.exitMaternityCutscene(false);
+    }
+    if (player && player.alive && !this.storyActive && !this.maternityActive && !this.activeModal && !this.phoneOpen) {
+      this.updatePlayer(player, dt);
+    }
 
-    // Vice City Living Traffic, Citizen AI, Police Pursuit, Evasion & Swimming Oxygen
+    // Vice City Living Traffic, Citizen AI, Police Pursuit, Ambulance AI, Auto-Save & Swimming Oxygen
     if (this.mapConfig.id === 'vice_city' && !this.isMultiplayer && player && player.alive) {
       this.updateViceCitySimulation(player, dt);
+      this.viceSaveTimer += dt;
+      if (this.viceSaveTimer >= 5.0) {
+        this.viceSaveTimer = 0;
+        this.persistViceSave();
+      }
     }
 
     for (const c of this.combatants) {
@@ -2663,23 +3348,41 @@ export class BattleRoyaleEngine {
         }
       }
 
-      // Gradual passive Health Regeneration after avoiding damage for 4.5s!
+      // Gradual passive Health Regeneration after avoiding damage for 4.5s (capped by deep injury in Vice City!)
       if (c.isPlayer) {
         this.timeSinceDamage += dt;
-        if (!c.isBleeding && !inStormNow && this.timeSinceDamage >= 4.5 && c.hp < c.maxHp) {
-          c.hp = Math.min(c.maxHp, c.hp + 2.5 * dt);
+        const injuryCap =
+          this.mapConfig.id === 'vice_city' && !this.isMultiplayer
+            ? Math.max(32, c.maxHp - this.injuryPct * 0.55)
+            : c.maxHp;
+        if (!c.isBleeding && !inStormNow && this.timeSinceDamage >= 4.5 && c.hp < injuryCap) {
+          c.hp = Math.min(injuryCap, c.hp + 2.5 * dt);
         }
       }
 
       const spd = Math.hypot(c.vx, c.vz);
       if (spd > 0.4 && c.inVehicleId === null) {
-        c.walkCycle += dt * spd * 1.35;
+        c.walkCycle += dt * spd * 1.4;
         const swing = Math.sin(c.walkCycle) * 0.55;
         c.rig.leftLeg.rotation.x = swing;
         c.rig.rightLeg.rotation.x = -swing;
+        const isEmptyHand = c.isPlayer && this.mapConfig.id === 'vice_city' && !this.isMultiplayer && this.weaponHolstered;
+        if (isEmptyHand) {
+          c.rig.leftArm.rotation.x = -swing * 0.72;
+          c.rig.rightArm.rotation.x = swing * 0.72;
+        }
+        // Physics-driven hip bob & slight forward lean
+        c.rig.group.rotation.x = THREE.MathUtils.damp(c.rig.group.rotation.x, Math.min(0.09, spd * 0.011), 10, dt);
+        c.rig.headGroup.rotation.x = -c.rig.group.rotation.x * 0.65;
       } else {
         c.rig.leftLeg.rotation.x = THREE.MathUtils.damp(c.rig.leftLeg.rotation.x, 0, 10, dt);
         c.rig.rightLeg.rotation.x = THREE.MathUtils.damp(c.rig.rightLeg.rotation.x, 0, 10, dt);
+        if (c.isPlayer && this.mapConfig.id === 'vice_city' && !this.isMultiplayer && this.weaponHolstered) {
+          c.rig.leftArm.rotation.x = THREE.MathUtils.damp(c.rig.leftArm.rotation.x, 0.04, 10, dt);
+          c.rig.rightArm.rotation.x = THREE.MathUtils.damp(c.rig.rightArm.rotation.x, -0.04, 10, dt);
+        }
+        c.rig.group.rotation.x = THREE.MathUtils.damp(c.rig.group.rotation.x, 0, 10, dt);
+        c.rig.headGroup.rotation.x = THREE.MathUtils.damp(c.rig.headGroup.rotation.x, 0, 10, dt);
       }
 
       if (c.inVehicleId === null) {
@@ -3221,9 +3924,10 @@ export class BattleRoyaleEngine {
       if (!remove && this.mapConfig.id === 'vice_city' && pr.ownerId === 1) {
         for (const npc of this.ambientNpcs) {
           if (!npc.alive) continue;
-          if (Math.hypot(nx - npc.x, nz - npc.z) < 0.75 && ny >= npc.y && ny <= npc.y + 2.05) {
+          if (Math.hypot(nx - npc.x, nz - npc.z) < 0.78 && ny >= npc.y && ny <= npc.y + 2.08) {
             const isHeadshot = ny >= npc.y + 1.48;
-            npc.hp -= isHeadshot ? 85 : 38;
+            const tierMult = (this.ownedWeaponTiers[pr.weaponId] ?? 1) === 3 ? 1.35 : (this.ownedWeaponTiers[pr.weaponId] ?? 1) === 2 ? 1.15 : 1.0;
+            npc.hp -= (isHeadshot ? 85 : 38) * tierMult;
             npc.alerted = true;
             this.hitFlash = 1;
             this.headshotHit = isHeadshot;
@@ -3232,10 +3936,28 @@ export class BattleRoyaleEngine {
             this.wantedStars = Math.min(4, Math.max(this.wantedStars, npc.role === 'police' ? 3 : 2));
             this.wantedCooldownPct = 0;
             this.policeSeenTimer = 0;
+            // Nearby witness NPC pulls out a phone & calls emergency services
+            const witness = this.ambientNpcs.find(
+              (w) => w.alive && w.id !== npc.id && w.role === 'citizen' && Math.hypot(w.x - npc.x, w.z - npc.z) < 28,
+            );
+            if (witness && !witness.callingPhone) {
+              witness.callingPhone = true;
+              witness.callTimer = 4.0;
+              this.showNote(`${witness.name} ফোন করে পুলিশ ও অ্যাম্বুলেন্সে খবর দিচ্ছে!`);
+            }
+            if (npc.role === 'citizen' || npc.role === 'vendor') {
+              if (npc.hp > 0) {
+                npc.hostile = true;
+                this.dispatchAmbulanceTo(npc.x, npc.z);
+              }
+            }
             if (npc.hp <= 0) {
               npc.alive = false;
               npc.rig.group.visible = false;
               this.kills += 1;
+              if (npc.role === 'citizen' || npc.role === 'vendor') {
+                this.dispatchAmbulanceTo(npc.x, npc.z);
+              }
               this.killFeed.unshift({
                 id: this.nextId++,
                 killer: 'আপনি',
@@ -3385,22 +4107,93 @@ export class BattleRoyaleEngine {
       }
     }
 
-    // 4. Update Ambient NPCs, Vendors, Bank Guards & Police
+    // 3B. Dispatched Ambulance Rescue AI (flashing red/blue bar + drives straight to player!)
+    if (this.ambulanceActive && this.rescueAmbulanceId !== null) {
+      const amb = this.vehicles.find((v) => v.id === this.rescueAmbulanceId);
+      if (!amb || amb.driverId !== null) {
+        this.ambulanceActive = false;
+        this.rescueAmbulanceId = null;
+      } else {
+        const dx = player.x - amb.x;
+        const dz = player.z - amb.z;
+        const dist = Math.hypot(dx, dz);
+        const siren = amb.rig.group.getObjectByName('sirenBar');
+        if (siren) {
+          const flash = Math.sin(performance.now() * 0.015) > 0;
+          const rLamp = siren.children[0] as THREE.Mesh | undefined;
+          const bLamp = siren.children[1] as THREE.Mesh | undefined;
+          if (rLamp) (rLamp.material as THREE.MeshBasicMaterial).color.setHex(flash ? 0xff2222 : 0x450a0a);
+          if (bLamp) (bLamp.material as THREE.MeshBasicMaterial).color.setHex(flash ? 0x172554 : 0x3b82f6);
+        }
+        if (dist > 8.5) {
+          const targetYaw = Math.atan2(-dx, -dz);
+          let diff = targetYaw - amb.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          amb.steer = THREE.MathUtils.clamp(diff * 0.9, -0.5, 0.5);
+          amb.speed = 13.5;
+          amb.yaw += amb.steer * dt * 2.5;
+          const nx = amb.x - Math.sin(amb.yaw) * amb.speed * dt;
+          const nz = amb.z - Math.cos(amb.yaw) * amb.speed * dt;
+          const pushed = this.pushOutOfObstacles(nx, nz, 2.0, amb.y);
+          amb.x = pushed.x;
+          amb.z = pushed.z;
+          amb.y = Math.max(this.mapConfig.waterY, getSurfaceHeightAt(amb.x, amb.z, amb.y, this.mapConfig));
+          amb.rig.group.position.set(amb.x, amb.y, amb.z);
+          amb.rig.group.rotation.y = amb.yaw;
+          amb.rig.wheels.forEach((w, idx) => {
+            w.rotation.x -= amb.speed * dt * 1.4;
+            if (idx < 2) w.rotation.y = amb.steer;
+          });
+        } else {
+          this.ambulanceActive = false;
+          this.rescueAmbulanceId = null;
+          amb.speed = 0;
+          if (player.hp < player.maxHp || this.injuryPct > 0) {
+            player.hp = Math.min(player.maxHp, player.hp + 45);
+            player.isBleeding = false;
+            this.injuryPct = Math.max(0, this.injuryPct - 30);
+            this.audio.playHealComplete();
+            this.showNote('অ্যাম্বুলেন্স পৌঁছেছে! প্রাথমিক চিকিৎসা দেওয়া হয়েছে (সম্পূর্ণ চিকিৎসার জন্য হাসপাতালে যান)।');
+          } else {
+            this.showNote('অ্যাম্বুলেন্স আপনার কাছে পৌঁছে গেছে! চাইলে (F) চেপে চালাতেও পারেন।');
+          }
+        }
+      }
+    }
+
+    // 4. Update Ambient NPCs, Vendors, Bank Guards, Police, Hospital Bots & Witness Calls
     let anyPoliceClose = false;
+    const playerInsideClosed = this.isInsideBuilding(player.x, player.z);
     for (const npc of this.ambientNpcs) {
       if (!npc.alive) continue;
       if (this.storyActive && this.storyPartner?.id === npc.id) continue;
 
       npc.fireCooldown = Math.max(0, npc.fireCooldown - dt);
+      npc.punchCooldown = Math.max(0, (npc.punchCooldown ?? 0) - dt);
       const distPlayer = Math.hypot(player.x - npc.x, player.z - npc.z);
+
+      if (npc.callingPhone) {
+        npc.callTimer = (npc.callTimer ?? 0) - dt;
+        npc.rig.rightArm.rotation.x = 1.65;
+        if ((npc.callTimer ?? 0) <= 0) {
+          npc.callingPhone = false;
+          npc.rig.rightArm.rotation.x = 0;
+        }
+      }
 
       if ((npc.role === 'guard' || npc.role === 'police') && (npc.alerted || this.wantedStars > 0)) {
         if (distPlayer < 62) anyPoliceClose = true;
-        if (distPlayer < 75) {
+        // Realism Fix: Police stop shooting blindly into the sky (plane/heli > 14m high) or through closed building walls!
+        const playerAirborneHigh = player.y - npc.y > 14;
+        const npcInsideSame = this.isInsideBuilding(npc.x, npc.z);
+        const occludedInBuilding = playerInsideClosed && !npcInsideSame;
+
+        if (distPlayer < 75 && !playerAirborneHigh) {
           const dx = player.x - npc.x;
           const dz = player.z - npc.z;
           npc.yaw = Math.atan2(-dx, -dz);
-          if (distPlayer > 14) {
+          if (distPlayer > 14 && !occludedInBuilding) {
             const spd = npc.role === 'police' ? 5.6 : 4.6;
             const pushed = this.pushOutOfObstacles(
               npc.x + (dx / distPlayer) * spd * dt,
@@ -3412,7 +4205,7 @@ export class BattleRoyaleEngine {
             npc.z = pushed.z;
             npc.walkCycle += dt * spd * 1.4;
           }
-          if (npc.fireCooldown <= 0 && distPlayer < 52) {
+          if (npc.fireCooldown <= 0 && distPlayer < 50 && !occludedInBuilding && !playerAirborneHigh) {
             npc.fireCooldown = 1.15 + Math.random() * 0.65;
             const dy = player.y + 1.2 - (npc.y + 1.35);
             const len = Math.hypot(dx, dy, dz) || 1;
@@ -3441,6 +4234,26 @@ export class BattleRoyaleEngine {
             this.audio.playGunshot('mp5', THREE.MathUtils.clamp(distPlayer / 130, 0, 1));
           }
         }
+      } else if (npc.hostile && (npc.role === 'citizen' || npc.role === 'vendor')) {
+        // Attacked or caught pickpocketing: chase & punch player back!
+        const dx = player.x - npc.x;
+        const dz = player.z - npc.z;
+        npc.yaw = Math.atan2(-dx, -dz);
+        if (distPlayer > 1.8 && distPlayer < 42) {
+          const spd = 4.5;
+          const pushed = this.pushOutOfObstacles(npc.x + (dx / distPlayer) * spd * dt, npc.z + (dz / distPlayer) * spd * dt, 0.55, npc.y);
+          npc.x = pushed.x;
+          npc.z = pushed.z;
+          npc.walkCycle += dt * spd * 1.5;
+        } else if (distPlayer <= 2.1 && (npc.punchCooldown ?? 0) <= 0) {
+          npc.punchCooldown = 1.25;
+          player.hp = Math.max(0, player.hp - 7);
+          this.injuryPct = Math.min(85, this.injuryPct + 2.5);
+          this.damageVignette = Math.min(1, this.damageVignette + 0.4);
+          this.timeSinceDamage = 0;
+          this.showNote(`${npc.name} আপনাকে ঘুষি মেরেছে!`);
+          if (player.hp <= 0) this.eliminate(player, null, npc.name, false);
+        }
       } else if (npc.role === 'citizen') {
         // Sidewalk roaming
         if (npc.waitTimer > 0) {
@@ -3464,12 +4277,19 @@ export class BattleRoyaleEngine {
         }
       }
 
-      npc.y = Math.max(this.mapConfig.waterY, getSurfaceHeightAt(npc.x, npc.z, npc.y, this.mapConfig));
+      if (npc.role !== 'doctor' && npc.role !== 'nurse' && npc.role !== 'patient') {
+        npc.y = Math.max(this.mapConfig.waterY, getSurfaceHeightAt(npc.x, npc.z, npc.y, this.mapConfig));
+      }
       npc.rig.group.position.set(npc.x, npc.y, npc.z);
       npc.rig.group.rotation.y = npc.yaw;
-      const swing = Math.sin(npc.walkCycle) * 0.48;
-      npc.rig.leftLeg.rotation.x = npc.waitTimer > 0 ? 0 : swing;
-      npc.rig.rightLeg.rotation.x = npc.waitTimer > 0 ? 0 : -swing;
+      const moving = (npc.role === 'citizen' && npc.waitTimer <= 0) || (npc.hostile && distPlayer > 2.0) || ((npc.role === 'guard' || npc.role === 'police') && npc.alerted && distPlayer > 14);
+      const swing = moving ? Math.sin(npc.walkCycle) * 0.48 : 0;
+      npc.rig.leftLeg.rotation.x = swing;
+      npc.rig.rightLeg.rotation.x = -swing;
+      if (!npc.callingPhone && npc.role !== 'guard' && npc.role !== 'police') {
+        npc.rig.leftArm.rotation.x = -swing * 0.72;
+        npc.rig.rightArm.rotation.x = swing * 0.72;
+      }
     }
 
     // 5. Police Evasion & Hiding Cooldown
@@ -3497,6 +4317,26 @@ export class BattleRoyaleEngine {
   private updateCamera(dt: number): void {
     const p = this.getPlayer();
     if (!p) return;
+
+    if (this.maternityActive && this.maternityRig && this.viceData) {
+      const { originX: ox, originY: oy, originZ: oz } = this.maternityRig;
+      const mt = this.maternityTimer;
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 50, 6, dt);
+      this.camera.updateProjectionMatrix();
+      if (mt < 4.5) {
+        _camPos.set(ox + 6.5, oy + 3.6, oz + 20.5);
+        _camTarget.set(ox - 4.2, oy + 1.5, oz + 14.0);
+      } else if (mt < 9.5) {
+        _camPos.set(ox + 4.8, oy + 2.6, oz + 9.2 - (mt - 4.5) * 1.1);
+        _camTarget.set(ox - 0.8, oy + 1.25, oz + 8.5 - (mt - 4.5) * 1.4);
+      } else {
+        _camPos.set(ox + 0.1, oy + 1.85, oz + 6.1);
+        _camTarget.set(ox + 0.2, oy + 1.28, oz + 2.6);
+      }
+      this.camera.position.lerp(_camPos, 1 - Math.exp(-5 * dt));
+      this.camera.lookAt(_camTarget);
+      return;
+    }
 
     if (this.storyActive && this.storyPartner && this.viceData) {
       const st = this.storyTimer;
@@ -3631,26 +4471,55 @@ export class BattleRoyaleEngine {
     let nearInteractLabel: string | null = null;
     let nearCompanionName: string | null = null;
 
-    if (!inVeh && !this.storyActive && this.mapConfig.id === 'vice_city' && this.viceData) {
+    let canPickpocket = false;
+    if (!inVeh && !this.storyActive && !this.maternityActive && this.mapConfig.id === 'vice_city' && this.viceData) {
       for (const cn of this.viceData.cashNodes) {
         if (!cn.taken && Math.hypot(p.x - cn.x, p.z - cn.z) < 3.4) {
-          nearLootLabel = `টাকা লুট (৳${cn.amount.toLocaleString()})`;
+          nearLootLabel = `টাকা লুট (${formatTaka(cn.amount)})`;
           break;
         }
       }
-      if (!nearLootLabel && this.carriedCash > 0) {
-        for (const dp of this.viceData.depositPoints) {
-          if (Math.hypot(p.x - dp.x, p.z - dp.z) < 4.5) {
-            nearInteractLabel = dp.label;
+      if (!nearLootLabel && Math.hypot(p.x - this.viceData.bankOfficerPos.x, p.z - this.viceData.bankOfficerPos.z) < 4.0) {
+        nearInteractLabel = this.bankAccount.opened ? 'ব্যাংক কাউন্টার (জমা/তথ্য)' : 'ব্যাংক অফিসার (অ্যাকাউন্ট খুলুন)';
+      }
+      if (!nearLootLabel && !nearInteractLabel) {
+        for (const atm of this.viceData.atmPoints) {
+          if (Math.hypot(p.x - atm.x, p.z - atm.z) < 3.4) {
+            nearInteractLabel = atm.label;
             break;
           }
         }
+      }
+      if (!nearLootLabel && !nearInteractLabel && Math.hypot(p.x - this.viceData.safeHouseSafePos.x, p.z - this.viceData.safeHouseSafePos.z) < 3.6) {
+        nearInteractLabel = 'বাড়ির সিন্দুক (টাকা জমা/উত্তোলন)';
+      }
+      if (!nearLootLabel && !nearInteractLabel && Math.hypot(p.x - this.viceData.safeHouseBedPos.x, p.z - this.viceData.safeHouseBedPos.z) < 3.2) {
+        nearInteractLabel = 'বিছানায় বিশ্রাম নিন (এনার্জি +১০০%)';
+      }
+      if (!nearLootLabel && !nearInteractLabel && Math.hypot(p.x - this.viceData.mobileShopPos.x, p.z - this.viceData.mobileShopPos.z) < 4.2) {
+        nearInteractLabel = 'মোবাইল শপ (ফোন কিনুন)';
+      }
+      if (!nearLootLabel && !nearInteractLabel && Math.hypot(p.x - this.viceData.gunShopPos.x, p.z - this.viceData.gunShopPos.z) < 4.2) {
+        nearInteractLabel = 'আর্মারি ও গান শপ (অস্ত্র ও গুলি)';
+      }
+      if (!nearLootLabel && !nearInteractLabel && Math.hypot(p.x - this.viceData.hospitalReceptionPos.x, p.z - this.viceData.hospitalReceptionPos.z) < 4.5) {
+        nearInteractLabel = 'হাসপাতাল রিসেপশন (চিকিৎসা ও সিন)';
       }
       if (!nearLootLabel && !nearInteractLabel) {
         const comp = this.findNearestCompanion(p.x, p.z, 3.8);
         if (comp) {
           nearCompanionName = comp.name;
-          nearInteractLabel = `কথা বলুন — ${comp.name}`;
+          const rem = Math.max(0, Math.ceil((this.storyCooldownUntil - Date.now()) / 1000));
+          nearInteractLabel = rem > 0 ? `${comp.name} (অপেক্ষা ${Math.floor(rem / 60)}:${(rem % 60).toString().padStart(2, '0')})` : `কথা বলুন — ${comp.name}`;
+        }
+      }
+      if (!nearLootLabel && !nearInteractLabel) {
+        const nearMale = this.ambientNpcs.find(
+          (n) => n.alive && n.role === 'citizen' && n.gender === 'male' && Math.hypot(p.x - n.x, p.z - n.z) < 2.9,
+        );
+        if (nearMale) {
+          canPickpocket = true;
+          nearInteractLabel = `পকেট মারুন (${nearMale.name})`;
         }
       }
     }
@@ -3681,7 +4550,24 @@ export class BattleRoyaleEngine {
       if (!av.alive) return;
       minimapEntities.push({ x: av.x, z: av.z, yaw: av.yaw, kind: av.team === this.localTeam ? 'ally' : 'enemy' });
     });
-    for (const v of this.vehicles) minimapEntities.push({ x: v.x, z: v.z, kind: 'vehicle' });
+    for (const v of this.vehicles) {
+      minimapEntities.push({ x: v.x, z: v.z, kind: v.kind === 'ambulance' ? 'ambulance' : 'vehicle' });
+    }
+    const viceMarkers: ViceMarker[] = [];
+    if (this.mapConfig.id === 'vice_city' && this.viceData) {
+      const addM = (id: string, label: string, kind: ViceMarker['kind'], x: number, z: number) => {
+        minimapEntities.push({ x, z, kind });
+        viceMarkers.push({ id, label, kind, x, z });
+      };
+      addM('hospital', 'ভাইস সিটি হাসপাতাল', 'hospital', this.viceData.hospitalCenter.x, this.viceData.hospitalCenter.z);
+      addM('bank', 'কেন্দ্রীয় ব্যাংক', 'bank', this.viceData.bankCenter.x, this.viceData.bankCenter.z);
+      addM('mobile_shop', 'মোবাইল শপ', 'mobile_shop', this.viceData.mobileShopPos.x, this.viceData.mobileShopPos.z);
+      addM('gun_shop', 'গান শপ (আর্মারি)', 'gun_shop', this.viceData.gunShopPos.x, this.viceData.gunShopPos.z);
+      addM('safehouse', 'নিজের বাড়ি', 'safehouse', this.viceData.safeHousePos.x, this.viceData.safeHousePos.z);
+      this.viceData.atmPoints.forEach((a, idx) => {
+        addM(`atm_${idx}`, a.label, 'atm', a.x, a.z);
+      });
+    }
     if (this.airdrop && !this.airdrop.looted) minimapEntities.push({ x: this.airdrop.x, z: this.airdrop.z, kind: 'airdrop' });
     for (const pg of this.pings) minimapEntities.push({ x: pg.x, z: pg.z, kind: 'ping', pingType: pg.type });
 
@@ -3802,11 +4688,13 @@ export class BattleRoyaleEngine {
               ? 'স্পিডবোট'
               : veh?.kind === 'police_car'
                 ? 'পুলিশ কার'
-                : veh?.kind === 'sport'
-                  ? 'স্পোর্টস কার'
-                  : veh?.kind === 'sedan'
-                    ? 'সিটি কার'
-                    : '৪x৪ জিপ',
+                : veh?.kind === 'ambulance'
+                  ? 'অ্যাম্বুলেন্স'
+                  : veh?.kind === 'sport'
+                    ? 'স্পোর্টস কার'
+                    : veh?.kind === 'sedan'
+                      ? 'সিটি কার'
+                      : '৪x৪ জিপ',
       taskCompleted: this.taskCompleted,
       nearCompanionName,
       storyActive: this.storyActive,
@@ -3820,6 +4708,45 @@ export class BattleRoyaleEngine {
         this.storyActive && this.storyStep >= 2 && this.storyStepDuration > 0
           ? Math.min(100, Math.round((this.storyTimer / this.storyStepDuration) * 100))
           : 0,
+      weaponHolstered: this.weaponHolstered,
+      injuryPct: Math.round(this.injuryPct),
+      frustrationPct: Math.round(this.frustrationPct),
+      energyPct: Math.round(this.energyPct),
+      pocketCap: this.pocketCap,
+      walletLevel: this.walletLevel,
+      safeCash: Math.round(this.safeCash),
+      bankOpened: this.bankAccount.opened,
+      bankName: this.bankAccount.accountName,
+      bankAccountNumber: this.bankAccount.accountNumber,
+      bankBalance: Math.round(this.bankAccount.balance),
+      bankCardLast4: this.bankAccount.cardLast4,
+      bankTransactions: this.bankAccount.transactions,
+      ownedPhoneTier: this.ownedPhoneTier,
+      ownedWeaponTiers: { ...this.ownedWeaponTiers },
+      weaponReserveMap: { ...p.reserve },
+      storyCooldownSec: Math.max(0, Math.ceil((this.storyCooldownUntil - Date.now()) / 1000)),
+      activeModal: this.activeModal,
+      phoneOpen: this.phoneOpen,
+      ambulanceActive: this.ambulanceActive,
+      maternityCutsceneActive: this.maternityActive,
+      maternityProgressPct: this.maternityActive ? Math.min(100, Math.round((this.maternityTimer / 15.0) * 100)) : 0,
+      maternitySpeaker: this.maternityActive
+        ? this.maternityTimer < 4.5
+          ? 'জরুরি অ্যাম্বুলেন্স'
+          : this.maternityTimer < 9.5
+            ? 'ডা. তানভীর ও নার্স'
+            : 'নার্স সুমাইয়া'
+        : undefined,
+      maternityLine: this.maternityActive
+        ? this.maternityTimer < 4.5
+          ? 'সাইরেন বাজিয়ে গর্ভবতী রোগীকে নিয়ে অ্যাম্বুলেন্স হাসপাতালের জরুরি গেটে পৌঁছেছে।'
+          : this.maternityTimer < 9.5
+            ? 'রিসেপশন ও ডাক্তার-নার্স মিলে দ্রুত স্ট্রেচারে করে রোগীকে অপারেশন থিয়েটারে নিয়ে যাচ্ছেন।'
+            : 'আলহামদুলিল্লাহ! সাদা চাদরে মোড়ানো সুস্থ নবজাতককে নিয়ে ডাক্তার ও নার্স হাসিমুখে বেরিয়ে এলেন।'
+        : undefined,
+      viceMarkers,
+      canPickpocket,
+      hospitalBillCost: this.getHospitalBillCost(),
     });
   }
 
@@ -3890,6 +4817,8 @@ export class BattleRoyaleEngine {
     else if (e.code === 'KeyP') this.triggerPing('enemy');
     else if (e.code === 'KeyH') this.triggerHeal('bandage');
     else if (e.code === 'KeyJ') this.triggerHeal('medkit');
+    else if (e.code === 'KeyG') this.toggleHolster();
+    else if (e.code === 'KeyM' && this.mapConfig.id === 'vice_city') this.setPhoneOpen(!this.phoneOpen);
     else if (e.code === 'KeyC') this.toggleCrouch();
     else if (e.code === 'Space') this.triggerJump();
     else if (e.code === 'KeyV') this.setPtt(true);

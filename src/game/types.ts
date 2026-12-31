@@ -5,7 +5,7 @@ export type PingType = 'enemy' | 'loot' | 'move' | 'vehicle';
 export type ConnectionMode = 'wifi_lan' | 'hotspot' | 'wifi_direct' | 'bluetooth_ble';
 export type AppView = 'game' | 'blueprint';
 export type MapId = 'delta' | 'desert' | 'alpine' | 'rooppur' | 'hatirjheel' | 'vice_city';
-export type VehicleKind = 'jeep' | 'sedan' | 'sport' | 'police_car' | 'boat' | 'helicopter' | 'plane';
+export type VehicleKind = 'jeep' | 'sedan' | 'sport' | 'police_car' | 'ambulance' | 'boat' | 'helicopter' | 'plane';
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 
 export interface MapConfig {
@@ -108,8 +108,38 @@ export interface MinimapEntity {
   x: number;
   z: number;
   yaw?: number;
-  kind: 'player' | 'ally' | 'enemy' | 'vehicle' | 'airdrop' | 'ping';
+  kind:
+    | 'player'
+    | 'ally'
+    | 'enemy'
+    | 'vehicle'
+    | 'airdrop'
+    | 'ping'
+    | 'hospital'
+    | 'bank'
+    | 'atm'
+    | 'mobile_shop'
+    | 'gun_shop'
+    | 'safehouse'
+    | 'ambulance';
   pingType?: PingType;
+}
+
+export type ViceModalKind =
+  | 'bank_account'
+  | 'atm'
+  | 'safehouse_safe'
+  | 'mobile_shop'
+  | 'gun_shop'
+  | 'hospital_reception'
+  | null;
+
+export interface ViceMarker {
+  id: string;
+  label: string;
+  kind: 'hospital' | 'bank' | 'atm' | 'mobile_shop' | 'gun_shop' | 'safehouse';
+  x: number;
+  z: number;
 }
 
 export interface ProjectedPing {
@@ -242,6 +272,39 @@ export interface HudSnapshot {
   storyTimeLabel?: string;
   storyAutoMode?: boolean;
   storyProgressPct?: number;
+  weaponHolstered?: boolean;
+  injuryPct?: number;
+  frustrationPct?: number;
+  energyPct?: number;
+  pocketCap?: number;
+  walletLevel?: number;
+  safeCash?: number;
+  bankOpened?: boolean;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankBalance?: number;
+  bankCardLast4?: string;
+  bankTransactions?: Array<{
+    id: number;
+    label: string;
+    amount: number;
+    ts: number;
+    source: string;
+  }>;
+  ownedPhoneTier?: number;
+  ownedWeaponTiers?: Partial<Record<WeaponId, 1 | 2 | 3>>;
+  weaponReserveMap?: Partial<Record<WeaponId, number>>;
+  storyCooldownSec?: number;
+  activeModal?: ViceModalKind;
+  phoneOpen?: boolean;
+  ambulanceActive?: boolean;
+  maternityCutsceneActive?: boolean;
+  maternityProgressPct?: number;
+  maternitySpeaker?: string;
+  maternityLine?: string;
+  viceMarkers?: ViceMarker[];
+  canPickpocket?: boolean;
+  hospitalBillCost?: number;
 }
 
 export type RoomStatus = 'lobby' | 'playing' | 'ended';

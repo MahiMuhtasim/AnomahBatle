@@ -319,6 +319,52 @@ export function Minimap({ snap }: MinimapProps) {
       if (ent.kind === 'vehicle') {
         ctx.fillStyle = '#d4dbd6';
         ctx.fillRect(ex - 2.2, ey - 2.2, 4.4, 4.4);
+      } else if (ent.kind === 'ambulance') {
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(ex - 3.2, ey - 3.2, 6.4, 6.4);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(ex - 0.8, ey - 2.2, 1.6, 4.4);
+        ctx.fillRect(ex - 2.2, ey - 0.8, 4.4, 1.6);
+      } else if (ent.kind === 'hospital') {
+        ctx.fillStyle = '#dc2626';
+        ctx.fillRect(ex - 5, ey - 5, 10, 10);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(ex - 1.2, ey - 3.4, 2.4, 6.8);
+        ctx.fillRect(ex - 3.4, ey - 1.2, 6.8, 2.4);
+      } else if (ent.kind === 'bank') {
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(ex - 4.8, ey - 4.8, 9.6, 9.6);
+        ctx.fillStyle = '#111613';
+        ctx.font = 'bold 7px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('৳', ex, ey + 0.5);
+      } else if (ent.kind === 'atm') {
+        ctx.fillStyle = '#0ea5e9';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (ent.kind === 'mobile_shop') {
+        ctx.fillStyle = '#06b6d4';
+        ctx.fillRect(ex - 3.5, ey - 4.5, 7, 9);
+        ctx.fillStyle = '#082f49';
+        ctx.fillRect(ex - 2.2, ey - 3, 4.4, 5.2);
+      } else if (ent.kind === 'gun_shop') {
+        ctx.fillStyle = '#d97706';
+        ctx.fillRect(ex - 4.2, ey - 4.2, 8.4, 8.4);
+        ctx.fillStyle = '#111613';
+        ctx.font = 'bold 7px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('G', ex, ey + 0.5);
+      } else if (ent.kind === 'safehouse') {
+        ctx.fillStyle = '#10b981';
+        ctx.fillRect(ex - 4.4, ey - 4.4, 8.8, 8.8);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 7px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('H', ex, ey + 0.5);
       } else if (ent.kind === 'airdrop') {
         ctx.fillStyle = '#d98a2b';
         ctx.beginPath();

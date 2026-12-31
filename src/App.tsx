@@ -5,6 +5,7 @@ import { GameHud } from './components/GameHud';
 import { HudCustomizer } from './components/HudCustomizer';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
+import { ViceCityModals } from './components/ViceCityModals';
 import { DEFAULT_HUD_LAYOUT, DEFAULT_SETTINGS } from './game/constants';
 import { BattleRoyaleEngine } from './game/engine';
 import { MultiplayerClient } from './game/multiplayer';
@@ -367,6 +368,60 @@ export default function App() {
             onAdvanceStory={() => engineRef.current?.advanceStory()}
             onExitStory={() => engineRef.current?.exitStory()}
             onFlyVertical={(dir) => engineRef.current?.setFlyVerticalInput(dir)}
+          />
+        )}
+
+        {view === 'game' && !contextLost && snap && snap.isViceCity && snap.phase === 'playing' && !snap.storyActive && !snap.maternityCutsceneActive && (
+          <>
+            <div className="absolute left-3 bottom-3 z-30 flex items-center gap-1.5 pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleHolster()}
+                className={`px-2.5 py-1.5 rounded-md border text-[11px] font-semibold cursor-pointer backdrop-blur-sm ${
+                  snap.weaponHolstered
+                    ? 'bg-[#141d17]/85 border-emerald-400/35 text-emerald-200'
+                    : 'bg-amber-500/90 border-amber-300 text-[#111613]'
+                }`}
+              >
+                {snap.weaponHolstered ? 'হাত খালি (G)' : 'অস্ত্র রাখুন (G)'}
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setPhoneOpen(!snap.phoneOpen)}
+                className="px-2.5 py-1.5 rounded-md border border-cyan-400/35 bg-[#0f1d24]/85 text-cyan-200 text-[11px] font-semibold cursor-pointer backdrop-blur-sm"
+              >
+                {(snap.ownedPhoneTier ?? 0) > 0 ? 'ফোন (M)' : 'ফোন (দোকানে কিনুন)'}
+              </button>
+              <div className="hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-black/55 border border-white/15 text-[10px] text-[#e2ebe5] backdrop-blur-sm tabular-nums">
+                <span className="text-amber-300">পকেট ৳{(snap.carriedCash ?? 0).toLocaleString()}/{(snap.pocketCap ?? 1000).toLocaleString()}</span>
+                <span className="text-rose-300">ইনজুরি {snap.injuryPct ?? 0}%</span>
+                <span className="text-emerald-300">এনার্জি {snap.energyPct ?? 100}%</span>
+                {snap.ambulanceActive && <span className="text-red-400 font-bold animate-pulse">অ্যাম্বুলেন্স আসছে</span>}
+              </div>
+            </div>
+          </>
+        )}
+
+        {view === 'game' && !contextLost && snap && snap.isViceCity && (
+          <ViceCityModals
+            snap={snap}
+            onCloseModal={() => engineRef.current?.closeViceModal()}
+            onClosePhone={() => engineRef.current?.setPhoneOpen(false)}
+            onOpenBankAccount={(n, p, d) => engineRef.current?.openBankAccount(n, p, d) ?? false}
+            onBankDeposit={(a, s) => engineRef.current?.bankDeposit(a, s) ?? false}
+            onBankWithdraw={(a, p) => engineRef.current?.bankWithdraw(a, p) ?? false}
+            onSafeDeposit={(a) => engineRef.current?.safeDeposit(a) ?? false}
+            onSafeWithdraw={(a) => engineRef.current?.safeWithdraw(a) ?? false}
+            onBuyPhone={(t) => engineRef.current?.buyPhone(t) ?? false}
+            onBuyWalletUpgrade={(l) => engineRef.current?.buyWalletUpgrade(l) ?? false}
+            onBuyGun={(w, t) => engineRef.current?.buyGun(w, t) ?? false}
+            onBuyAmmo={(w) => engineRef.current?.buyAmmo(w) ?? false}
+            onHealAtHospital={() => engineRef.current?.healAtHospital() ?? false}
+            onStartMaternityCutscene={() => engineRef.current?.startMaternityCutscene()}
+            onExitMaternityCutscene={() => engineRef.current?.exitMaternityCutscene()}
+            onCallService={(s) => engineRef.current?.callEmergencyService(s)}
+            onExportBackup={() => engineRef.current?.exportSaveBackupString() ?? ''}
+            onImportBackup={(c) => engineRef.current?.importSaveBackupString(c) ?? false}
           />
         )}
 

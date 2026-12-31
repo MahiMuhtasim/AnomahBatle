@@ -116,6 +116,7 @@ export interface SoldierRig {
   accentMat: THREE.MeshStandardMaterial;
   packMat: THREE.MeshStandardMaterial;
   headGroup: THREE.Group;
+  weaponGroup?: THREE.Group;
 }
 
 export interface VehicleRig {
@@ -2741,6 +2742,7 @@ export function buildIslandEnvironment(
       woodMat,
       interiorLootPoints,
       registerClear,
+      activeWalkableDecks,
     );
   }
 
