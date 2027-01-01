@@ -121,6 +121,7 @@ export interface MinimapEntity {
     | 'mobile_shop'
     | 'gun_shop'
     | 'safehouse'
+    | 'hotel'
     | 'ambulance';
   pingType?: PingType;
 }
@@ -132,14 +133,84 @@ export type ViceModalKind =
   | 'mobile_shop'
   | 'gun_shop'
   | 'hospital_reception'
+  | 'hotel_reception'
+  | 'hotel_elevator'
   | null;
+
+export interface HotelSuiteSummary {
+  roomNo: string;
+  floor: 2 | 3 | 4;
+  tier: 'standard' | 'deluxe' | 'vip';
+  price: number;
+  label: string;
+}
 
 export interface ViceMarker {
   id: string;
   label: string;
-  kind: 'hospital' | 'bank' | 'atm' | 'mobile_shop' | 'gun_shop' | 'safehouse';
+  kind: 'hospital' | 'bank' | 'atm' | 'mobile_shop' | 'gun_shop' | 'safehouse' | 'hotel';
   x: number;
   z: number;
+}
+
+export type CompanionInvitePhase =
+  | 'idle'
+  | 'negotiating'
+  | 'agreed'
+  | 'traveling'
+  | 'knocking_old'
+  | 'calling_relocate'
+  | 'knocking'
+  | 'inside';
+
+export type CompanionTargetDoor = 'house_front' | 'house_back' | 'hotel_suite';
+
+export interface CompanionChatMsg {
+  id: number;
+  sender: 'player' | 'her' | 'system';
+  text: string;
+  ts: number;
+}
+
+export interface CompanionInviteSnapshot {
+  phase: CompanionInvitePhase;
+  companionId: string;
+  companionName: string;
+  styleLabel: string;
+  askingPrice: number;
+  minAcceptPrice: number;
+  agreedPrice: number | null;
+  haggleRounds: number;
+  paid: boolean;
+  paymentMethod: 'cash' | 'mobile_banking' | null;
+  targetKind: CompanionTargetDoor;
+  targetSuiteNo: string | null;
+  distanceM: number;
+  chat: CompanionChatMsg[];
+  lastCompanionIds: string[];
+}
+
+export type SuiteGatherStage =
+  | 'sofa_chat'
+  | 'player_shower'
+  | 'partner_shower'
+  | 'wardrobe_change'
+  | 'bed_stand'
+  | 'bed_lean';
+
+export interface SuiteGatherSnapshot {
+  active: boolean;
+  stage: SuiteGatherStage;
+  locationLabel: string;
+  partnerName: string;
+  speaker: string;
+  line: string;
+  firstShower: 'player' | 'partner' | null;
+  playerShowered: boolean;
+  partnerShowered: boolean;
+  selectedOutfitIdx: number;
+  progressPct: number;
+  stageDuration: number;
 }
 
 export interface ProjectedPing {
@@ -305,6 +376,18 @@ export interface HudSnapshot {
   viceMarkers?: ViceMarker[];
   canPickpocket?: boolean;
   hospitalBillCost?: number;
+  immunityPct?: number;
+  homeActivity?: 'sleeping' | 'cooking' | 'walking_to_dine' | 'eating' | 'showering' | null;
+  homeActivityLabel?: string;
+  homeActivityProgressPct?: number;
+  bookedHotelRoom?: string | null;
+  hotelSuites?: HotelSuiteSummary[];
+  currentHotelFloor?: number | null;
+  pickpocketChaseSec?: number;
+  pickpocketChaserName?: string | null;
+  pickpocketDoorBlocked?: boolean;
+  companionInvite?: CompanionInviteSnapshot;
+  suiteGather?: SuiteGatherSnapshot;
 }
 
 export type RoomStatus = 'lobby' | 'playing' | 'ended';

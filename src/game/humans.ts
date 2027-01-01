@@ -37,6 +37,7 @@ export interface RealisticHumanRig {
   packMat: THREE.MeshStandardMaterial;
   headGroup: THREE.Group;
   weaponGroup?: THREE.Group;
+  packMesh?: THREE.Mesh;
 }
 
 // Custom high-resolution sculpted anatomical BufferGeometry torso with natural human musculature, bust & waist curves
@@ -791,6 +792,7 @@ export function createRealisticHumanMesh(
     packMat,
     headGroup,
     weaponGroup,
+    packMesh: pack,
   };
 }
 

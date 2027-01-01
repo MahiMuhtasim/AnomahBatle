@@ -5,18 +5,23 @@ import {
   Copy,
   CreditCard,
   Crosshair,
+  Heart,
   HeartPulse,
   Home,
+  Hotel,
+  Layers,
   MapPin,
   Phone,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Upload,
   Vault,
   X,
 } from 'lucide-react';
-import { HudSnapshot, WeaponId } from '../game/types';
+import { CompanionTargetDoor, HudSnapshot, WeaponId } from '../game/types';
 import {
+  COMPANION_PROFILES,
   GUN_CATALOG,
   GunBrandTier,
   PHONE_CATALOG,
@@ -44,6 +49,16 @@ interface ViceCityModalsProps {
   onCallService: (service: 'ambulance' | 'police' | 'bank') => void;
   onExportBackup: () => string;
   onImportBackup: (code: string) => boolean;
+  onBookHotelSuite: (roomNo: string) => boolean;
+  onSelectHotelFloor: (floor: number) => void;
+  onStartCompanionCall: (companionId?: string) => void;
+  onSendCompanionOffer: (offer: number) => void;
+  onAcceptCompanionAsk: () => void;
+  onSetCompanionDoor: (kind: CompanionTargetDoor) => void;
+  onPayCompanion: (method: 'cash' | 'mobile_banking') => boolean;
+  onRelocateCompanionHere: () => void;
+  onLetCompanionInside: () => void;
+  onResetCompanionInvite: () => void;
 }
 
 export function ViceCityModals({
@@ -65,13 +80,24 @@ export function ViceCityModals({
   onCallService,
   onExportBackup,
   onImportBackup,
+  onBookHotelSuite,
+  onSelectHotelFloor,
+  onStartCompanionCall,
+  onSendCompanionOffer,
+  onAcceptCompanionAsk,
+  onSetCompanionDoor,
+  onPayCompanion,
+  onRelocateCompanionHere,
+  onLetCompanionInside,
+  onResetCompanionInvite,
 }: ViceCityModalsProps) {
   const [accName, setAccName] = useState(snap.bankName || 'মাহি');
   const [accPin, setAccPin] = useState('1234');
   const [amountInput, setAmountInput] = useState('500');
   const [atmPin, setAtmPin] = useState('');
   const [atmUnlocked, setAtmUnlocked] = useState(false);
-  const [phoneTab, setPhoneTab] = useState<'dial' | 'bank' | 'gps' | 'status'>('dial');
+  const [phoneTab, setPhoneTab] = useState<'dial' | 'companion' | 'bank' | 'gps' | 'status'>('dial');
+  const [haggleInput, setHaggleInput] = useState('100');
   const [backupCode, setBackupCode] = useState('');
   const [backupStatus, setBackupStatus] = useState('');
 
@@ -147,6 +173,8 @@ export function ViceCityModals({
                 {snap.activeModal === 'mobile_shop' && <><Smartphone className="w-4 h-4 text-cyan-400 shrink-0" /><span className="truncate">গ্যাজেট ও মোবাইল শপ</span></>}
                 {snap.activeModal === 'gun_shop' && <><Crosshair className="w-4 h-4 text-amber-500 shrink-0" /><span className="truncate">রয়্যাল আর্মারি ও গান শপ</span></>}
                 {snap.activeModal === 'hospital_reception' && <><HeartPulse className="w-4 h-4 text-rose-400 shrink-0" /><span className="truncate">ভাইস সিটি মেমোরিয়াল হাসপাতাল</span></>}
+                {snap.activeModal === 'hotel_reception' && <><Hotel className="w-4 h-4 text-purple-400 shrink-0" /><span className="truncate">ওশান ভিউ গ্র্যান্ড ৫-স্টার হোটেল</span></>}
+                {snap.activeModal === 'hotel_elevator' && <><Layers className="w-4 h-4 text-amber-400 shrink-0" /><span className="truncate">হোটেল লিফট — তলা নির্বাচন করুন</span></>}
               </div>
               <button
                 type="button"
@@ -471,6 +499,93 @@ export function ViceCityModals({
                   </button>
                 </div>
               )}
+
+              {/* FIVE-STAR HOTEL RECEPTION */}
+              {snap.activeModal === 'hotel_reception' && (
+                <div className="space-y-3">
+                  <div className="p-2.5 rounded-lg bg-gradient-to-r from-purple-950/70 to-amber-950/40 border border-purple-400/25 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-amber-300">৫-স্টার বিলাসবহুল স্যুইট বুকিং</div>
+                      <div className="text-[10px] text-[#c5d0c9]">প্রতিটি রুমে স্মার্ট টিভি, কিচেন, ফুলের ডেকোর, ওয়ার্ডরোব ও স্পা শাওয়ার</div>
+                    </div>
+                    {snap.bookedHotelRoom && (
+                      <div className="shrink-0 px-2 py-1 rounded bg-emerald-600/30 border border-emerald-400/40 text-emerald-300 font-bold text-[10px]">
+                        বুকড: রুম {snap.bookedHotelRoom}
+                      </div>
+                    )}
+                  </div>
+
+                  {([2, 3, 4] as const).map((floorNum) => {
+                    const suitesOnFloor = (snap.hotelSuites ?? []).filter((s) => s.floor === floorNum);
+                    if (suitesOnFloor.length === 0) return null;
+                    const tierInfo = suitesOnFloor[0];
+                    return (
+                      <div key={floorNum} className="p-2.5 rounded-lg bg-white/5 border border-white/10 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-white">
+                            {floorNum === 2 ? '২য় তলা' : floorNum === 3 ? '৩য় তলা' : '৪র্থ তলা'} — {tierInfo.tier === 'standard' ? 'স্ট্যান্ডার্ড' : tierInfo.tier === 'deluxe' ? 'ডিলাক্স' : 'রয়্যাল ভিআইপি'}
+                          </span>
+                          <span className="font-bold text-amber-300">{formatTaka(tierInfo.price)}</span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                          {suitesOnFloor.map((s) => {
+                            const isBooked = snap.bookedHotelRoom === s.roomNo;
+                            return (
+                              <button
+                                key={s.roomNo}
+                                type="button"
+                                onClick={() => onBookHotelSuite(s.roomNo)}
+                                className={`py-2 px-2 rounded-md font-bold text-[11px] border cursor-pointer transition ${
+                                  isBooked
+                                    ? 'bg-emerald-600/80 border-emerald-300 text-white'
+                                    : 'bg-purple-700/75 hover:bg-purple-600 border-purple-400/30 text-white'
+                                }`}
+                              >
+                                রুম {s.roomNo} {isBooked ? '✓' : ''}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* FIVE-STAR HOTEL ELEVATOR */}
+              {snap.activeModal === 'hotel_elevator' && (
+                <div className="space-y-2.5">
+                  <p className="text-[#c5d0c9]">
+                    আপনি এখন <b className="text-amber-300">{snap.currentHotelFloor ?? 1}ম তলায়</b> আছেন। যে তলায় যেতে চান সেখানে ট্যাপ করুন:
+                  </p>
+                  <div className="space-y-1.5">
+                    {[
+                      { f: 5, title: '৫ম তলা — রুফটপ স্কাই-পুল ও হেলিপ্যাড' },
+                      { f: 4, title: '৪র্থ তলা — রয়্যাল ভিআইপি স্যুইট (৪০১–৪০৪)' },
+                      { f: 3, title: '৩য় তলা — ডিলাক্স স্যুইট (৩০১–৩০৪)' },
+                      { f: 2, title: '২য় তলা — স্ট্যান্ডার্ড স্যুইট (২০১–২০৪)' },
+                      { f: 1, title: '১ম তলা — গ্র্যান্ড লবি ও রিসেপশন' },
+                    ].map((row) => {
+                      const here = (snap.currentHotelFloor ?? 1) === row.f;
+                      return (
+                        <button
+                          key={row.f}
+                          type="button"
+                          onClick={() => onSelectHotelFloor(row.f)}
+                          className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg font-semibold border cursor-pointer ${
+                            here
+                              ? 'bg-amber-500 text-[#111613] border-amber-300 font-bold'
+                              : 'bg-white/10 hover:bg-white/20 text-white border-white/15'
+                          }`}
+                        >
+                          <span>{row.title}</span>
+                          <span className="text-[10px]">{here ? 'বর্তমান তলা' : 'যান →'}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -522,8 +637,276 @@ export function ViceCityModals({
                   <span className="flex items-center gap-2"><Phone className="w-4 h-4" /> ব্যাংক হেল্পলাইন (১৬২)</span>
                   <span className="text-[10px]">তথ্য</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setPhoneTab('companion')}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-pink-600/85 hover:bg-pink-500 text-white font-bold cursor-pointer"
+                >
+                  <span className="flex items-center gap-2"><Heart className="w-4 h-4" /> সঙ্গিনী মেসেজ ও আমন্ত্রণ</span>
+                  <span className="text-[10px]">খুলুন</span>
+                </button>
               </div>
             )}
+
+            {phoneTab === 'companion' && (() => {
+              const inv = snap.companionInvite;
+              const phase = inv?.phase ?? 'idle';
+              const recent = inv?.lastCompanionIds ?? [];
+              const parsedOffer = Math.max(50, Math.round(Number(haggleInput) || 100));
+
+              return (
+                <div className="space-y-2">
+                  {phase === 'idle' ? (
+                    <>
+                      <div className="text-[#b8c7d4] text-[10px]">
+                        প্রতিবার আলাদা সঙ্গিনী বেছে মেসেজ/কল ও দামাদামি করুন:
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onStartCompanionCall('random')}
+                        className="w-full flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-gradient-to-r from-pink-600 to-purple-600 hover:from-pink-500 hover:to-purple-500 text-white font-bold cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>নতুন সঙ্গিনীকে কল করুন (র‍্যান্ডম)</span>
+                      </button>
+                      <div className="space-y-1.5">
+                        {COMPANION_PROFILES.map((cp) => {
+                          const recentlyCalled = recent.includes(cp.id);
+                          return (
+                            <div
+                              key={cp.id}
+                              className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white/5 border border-white/10"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-white flex items-center gap-1.5 truncate">
+                                  <span
+                                    className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: `#${cp.shirtHex.toString(16).padStart(6, '0')}` }}
+                                  />
+                                  <span>{cp.name}</span>
+                                  {recentlyCalled && (
+                                    <span className="text-[9px] px-1 rounded bg-white/10 text-[#9cb0c0]">আগে ডাকা</span>
+                                  )}
+                                </div>
+                                <div className="text-[9px] text-[#9fb0bc] truncate">{cp.styleLabel}</div>
+                                <div className="text-[9px] text-amber-300 font-semibold">শুরু: {formatTaka(cp.askPrice)} (দামাদামিযোগ্য)</div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => onStartCompanionCall(cp.id)}
+                                className="shrink-0 px-2.5 py-1.5 rounded bg-pink-600 hover:bg-pink-500 text-white font-bold text-[10px] cursor-pointer"
+                              >
+                                মেসেজ
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {/* Active Companion Header */}
+                      <div className="flex items-center justify-between p-2 rounded-lg bg-gradient-to-r from-pink-950/75 to-purple-950/70 border border-pink-400/30">
+                        <div className="min-w-0">
+                          <div className="font-bold text-pink-200 truncate">{inv?.companionName}</div>
+                          <div className="text-[9px] text-pink-100/75 truncate">{inv?.styleLabel}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onResetCompanionInvite}
+                          className="shrink-0 px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] text-white cursor-pointer"
+                        >
+                          বাতিল
+                        </button>
+                      </div>
+
+                      {/* Destination Door Picker before travel */}
+                      {(phase === 'negotiating' || phase === 'agreed') && (
+                        <div className="space-y-1">
+                          <div className="text-[9px] text-[#9fb0bc]">কোথায় আসবে (দরজা বা হোটেল):</div>
+                          <div className="grid grid-cols-3 gap-1 text-[9px]">
+                            <button
+                              type="button"
+                              onClick={() => onSetCompanionDoor('house_front')}
+                              className={`py-1 px-1 rounded border font-semibold cursor-pointer ${
+                                inv?.targetKind === 'house_front'
+                                  ? 'bg-emerald-600 border-emerald-300 text-white'
+                                  : 'bg-white/5 border-white/10 text-[#b7c5d1]'
+                              }`}
+                            >
+                              সামনের দরজা
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSetCompanionDoor('house_back')}
+                              className={`py-1 px-1 rounded border font-semibold cursor-pointer ${
+                                inv?.targetKind === 'house_back'
+                                  ? 'bg-emerald-600 border-emerald-300 text-white'
+                                  : 'bg-white/5 border-white/10 text-[#b7c5d1]'
+                              }`}
+                            >
+                              ২য় দরজা
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSetCompanionDoor('hotel_suite')}
+                              className={`py-1 px-1 rounded border font-semibold cursor-pointer ${
+                                inv?.targetKind === 'hotel_suite'
+                                  ? 'bg-purple-600 border-purple-300 text-white'
+                                  : 'bg-white/5 border-white/10 text-[#b7c5d1]'
+                              }`}
+                            >
+                              {snap.bookedHotelRoom ? `হোটেল ${snap.bookedHotelRoom}` : '৫★ হোটেল'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Chat Bubbles */}
+                      <div className="max-h-36 overflow-y-auto space-y-1.5 p-2 rounded-lg bg-black/45 border border-white/10">
+                        {(inv?.chat ?? []).map((msg) => (
+                          <div
+                            key={msg.id}
+                            className={`text-[10px] leading-snug px-2 py-1 rounded-md max-w-[92%] ${
+                              msg.sender === 'player'
+                                ? 'ml-auto bg-sky-700/80 text-white'
+                                : msg.sender === 'her'
+                                  ? 'mr-auto bg-pink-900/75 border border-pink-400/25 text-pink-50'
+                                  : 'mx-auto bg-white/10 text-amber-200 text-center text-[9px]'
+                            }`}
+                          >
+                            {msg.text}
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Haggling Controls */}
+                      {phase === 'negotiating' && inv && (
+                        <div className="space-y-1.5 p-2 rounded-lg bg-white/5 border border-white/10">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-[#a5b5c3]">তার দাবি:</span>
+                            <b className="text-amber-300">{formatTaka(inv.askingPrice)}</b>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1">
+                            {[100, Math.max(100, Math.round((inv.askingPrice * 0.75) / 10) * 10), inv.askingPrice].map(
+                              (amt, idx) => (
+                                <button
+                                  key={`${amt}_${idx}`}
+                                  type="button"
+                                  onClick={() => onSendCompanionOffer(amt)}
+                                  className={`py-1 rounded font-bold text-[10px] cursor-pointer ${
+                                    idx === 2
+                                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                      : 'bg-amber-600/80 hover:bg-amber-500 text-white'
+                                  }`}
+                                >
+                                  {idx === 2 ? `মেনে নিন ${formatTaka(amt)}` : formatTaka(amt)}
+                                </button>
+                              ),
+                            )}
+                          </div>
+                          <div className="flex gap-1">
+                            <input
+                              type="number"
+                              value={haggleInput}
+                              onChange={(e) => setHaggleInput(e.target.value)}
+                              className="flex-1 min-w-0 px-2 py-1 rounded bg-black/50 border border-white/15 text-white text-[10px]"
+                              placeholder="অফার ৳"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => onSendCompanionOffer(parsedOffer)}
+                              className="px-2.5 py-1 rounded bg-pink-600 hover:bg-pink-500 text-white font-bold text-[10px] cursor-pointer"
+                            >
+                              দামাদামি
+                            </button>
+                            <button
+                              type="button"
+                              onClick={onAcceptCompanionAsk}
+                              className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] cursor-pointer"
+                            >
+                              রাজি
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Payment Choice */}
+                      {phase === 'agreed' && inv && (
+                        <div className="space-y-1.5 p-2 rounded-lg bg-emerald-950/40 border border-emerald-400/30">
+                          <div className="text-[10px] text-emerald-200 font-semibold">
+                            চূড়ান্ত ভাড়া: <b className="text-amber-300">{formatTaka(inv.agreedPrice ?? inv.askingPrice)}</b> — কীভাবে পে করবেন?
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onPayCompanion('cash')}
+                              className="py-1.5 px-2 rounded bg-amber-500 hover:bg-amber-400 text-[#111613] font-bold text-[10px] cursor-pointer"
+                            >
+                              ক্যাশ পে করুন
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onPayCompanion('mobile_banking')}
+                              className="py-1.5 px-2 rounded bg-sky-500 hover:bg-sky-400 text-[#07151f] font-bold text-[10px] cursor-pointer"
+                            >
+                              মোবাইল ব্যাংকিং
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Live Tracking, Door Knock & Relocation Controls */}
+                      {(phase === 'traveling' ||
+                        phase === 'knocking' ||
+                        phase === 'knocking_old' ||
+                        phase === 'calling_relocate' ||
+                        phase === 'inside') &&
+                        inv && (
+                          <div className="space-y-1.5 p-2 rounded-lg bg-white/5 border border-white/15">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="text-[#a5b5c3]">
+                                {phase === 'traveling' && 'রাস্তায় আসছে...'}
+                                {phase === 'knocking' && 'বাইরে দরজায় নক করছে!'}
+                                {phase === 'knocking_old' && 'আগের ঠিকানায় নক করছে...'}
+                                {phase === 'calling_relocate' && 'ফোন করছে — লোকেশন দিন!'}
+                                {phase === 'inside' && 'ভিতরে পৌঁছেছে!'}
+                              </span>
+                              <b className="text-cyan-300">{inv.distanceM}m</b>
+                            </div>
+
+                            {phase === 'knocking' && (
+                              <button
+                                type="button"
+                                onClick={onLetCompanionInside}
+                                className="w-full py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] cursor-pointer"
+                              >
+                                দরজা খুলে ভিতরে আনুন
+                              </button>
+                            )}
+
+                            {(phase === 'traveling' || phase === 'knocking_old' || phase === 'calling_relocate') && (
+                              <button
+                                type="button"
+                                onClick={onRelocateCompanionHere}
+                                className="w-full py-2 rounded-md bg-amber-500 hover:bg-amber-400 text-[#111613] font-bold text-[10px] cursor-pointer"
+                              >
+                                আমার বর্তমান ঠিকানা/হোটেলে আসতে বলুন
+                              </button>
+                            )}
+
+                            {phase === 'inside' && (
+                              <div className="text-[10px] text-emerald-300 font-semibold text-center py-1">
+                                পাশে গিয়ে [E / কথা বলুন] চাপুন
+                              </div>
+                            )}
+                          </div>
+                        )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
 
             {phoneTab === 'bank' && (
               <div className="space-y-2">
@@ -572,7 +955,7 @@ export function ViceCityModals({
             {phoneTab === 'gps' && (
               <div className="space-y-1.5">
                 <div className="text-[#9fb0bc]">শহরের গুরুত্বপূর্ণ লোকেশন (ম্যাপে দেখুন)</div>
-                {(snap.viceMarkers ?? []).slice(0, 6).map((m) => (
+                {(snap.viceMarkers ?? []).slice(0, 8).map((m) => (
                   <div key={m.id} className="flex items-center justify-between px-2 py-1.5 rounded bg-white/5">
                     <span className="flex items-center gap-1.5">
                       <MapPin className="w-3.5 h-3.5 text-cyan-300" />
@@ -633,9 +1016,10 @@ export function ViceCityModals({
             )}
           </div>
 
-          <div className="grid grid-cols-4 border-t border-white/10 bg-[#141c23] text-[10px]">
+          <div className="grid grid-cols-5 border-t border-white/10 bg-[#141c23] text-[9px]">
             {[
               { id: 'dial', label: 'কল', icon: Phone },
+              { id: 'companion', label: 'সঙ্গিনী', icon: Heart },
               { id: 'bank', label: 'ব্যাংক', icon: CreditCard },
               { id: 'gps', label: 'GPS', icon: Home },
               { id: 'status', label: 'স্ট্যাটাস', icon: Activity },

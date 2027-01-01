@@ -113,7 +113,7 @@ export interface BankTransaction {
   label: string;
   amount: number; // + deposit, - spend/withdraw
   ts: number;
-  source: 'bank' | 'atm' | 'shop' | 'hospital' | 'safe' | 'heist' | 'pickpocket' | 'phone';
+  source: 'bank' | 'atm' | 'shop' | 'hospital' | 'safe' | 'heist' | 'pickpocket' | 'phone' | 'hotel';
 }
 
 export interface BankAccountState {
@@ -146,8 +146,11 @@ export interface ViceSaveState {
   injuryPct: number;
   frustrationPct: number;
   energyPct: number;
+  immunityPct?: number;
   storyCooldownUntil: number;
   taskCompleted: boolean;
+  bookedHotelRoom?: string | null;
+  equippedOutfitIdx?: number | null;
 }
 
 export function createDefaultBankAccount(): BankAccountState {
@@ -208,8 +211,11 @@ export function createDefaultViceSave(): ViceSaveState {
     injuryPct: 0,
     frustrationPct: 12,
     energyPct: 92,
+    immunityPct: 78,
     storyCooldownUntil: 0,
     taskCompleted: false,
+    bookedHotelRoom: null,
+    equippedOutfitIdx: null,
   };
 }
 
@@ -305,6 +311,105 @@ export function importViceSaveCode(code: string): ViceSaveState | null {
   } catch {
     return null;
   }
+}
+
+export interface CompanionProfile {
+  id: string;
+  name: string;
+  styleLabel: string;
+  askPrice: number;
+  minAcceptPrice: number;
+  shirtHex: number;
+  pantsHex: number;
+  hairHex: number;
+  skinHex: string;
+  bio: string;
+}
+
+export const COMPANION_PROFILES: CompanionProfile[] = [
+  {
+    id: 'raisa',
+    name: 'রাইসা',
+    styleLabel: 'রোজ-পিংক কুর্তি • প্রাণবন্ত',
+    askPrice: 200,
+    minAcceptPrice: 100,
+    shirtHex: 0xe14b7b,
+    pantsHex: 0x1e293b,
+    hairHex: 0x1a1412,
+    skinHex: '#e8bea0',
+    bio: 'মিষ্টি হাসি ও প্রাণবন্ত কথা — দরদাম করে ৳১০০-তেও রাজি হতে পারে!',
+  },
+  {
+    id: 'nadia',
+    name: 'নাদিয়া',
+    styleLabel: 'কোরাল রেড • সানসেট লুক',
+    askPrice: 260,
+    minAcceptPrice: 120,
+    shirtHex: 0xf43f5e,
+    pantsHex: 0x293548,
+    hairHex: 0x1b1615,
+    skinHex: '#d7a480',
+    bio: 'সহজ-সরল ও হাসিখুশি — বাড়ির সামনের বা পেছনের দরজা দিয়েও চলে আসে।',
+  },
+  {
+    id: 'tasnia',
+    name: 'তাসনিয়া',
+    styleLabel: 'ফিরোজা কুর্তি • এলিগ্যান্ট',
+    askPrice: 340,
+    minAcceptPrice: 180,
+    shirtHex: 0x06b6d4,
+    pantsHex: 0x283044,
+    hairHex: 0x261810,
+    skinHex: '#deb08e',
+    bio: 'শহরের সেরা কফি লাভার — গল্প আর আড্ডায় মন ভরিয়ে দেয়।',
+  },
+  {
+    id: 'mehjabeen',
+    name: 'মেহজাবীন',
+    styleLabel: 'রয়্যাল পার্পল • মডেল লুক',
+    askPrice: 480,
+    minAcceptPrice: 280,
+    shirtHex: 0x9333ea,
+    pantsHex: 0x1f2430,
+    hairHex: 0x141214,
+    skinHex: '#edc4a6',
+    bio: 'ফ্যাশন আইকন — ৫-স্টার হোটেল স্যুইটে আড্ডা খুব পছন্দ করে।',
+  },
+  {
+    id: 'sabrina',
+    name: 'সাবরিনা',
+    styleLabel: 'গোল্ডেন কুর্তি • গ্ল্যামার',
+    askPrice: 620,
+    minAcceptPrice: 380,
+    shirtHex: 0xd97706,
+    pantsHex: 0x222834,
+    hairHex: 0x3b2214,
+    skinHex: '#e3b694',
+    bio: 'হাই-প্রোফাইল মডেল — পরিপাটি ঘর ও বিলাসবহুল স্যুইট পছন্দ করে।',
+  },
+  {
+    id: 'zarin',
+    name: 'জারিন',
+    styleLabel: 'এমারেল্ড গ্রিন • ভিআইপি',
+    askPrice: 780,
+    minAcceptPrice: 460,
+    shirtHex: 0x10b981,
+    pantsHex: 0x17202a,
+    hairHex: 0x191518,
+    skinHex: '#e9bfa0',
+    bio: 'রয়্যাল ভিআইপি অতিথি — দীর্ঘ আড্ডা ও আরামদায়ক রিলাক্সেশনের জন্য সেরা।',
+  },
+];
+
+export function pickFreshCompanionId(recentIds: string[]): string {
+  const recent = recentIds.slice(-3);
+  const freshPool = COMPANION_PROFILES.filter((c) => !recent.includes(c.id));
+  const pool =
+    freshPool.length > 0
+      ? freshPool
+      : COMPANION_PROFILES.filter((c) => c.id !== recentIds[recentIds.length - 1]);
+  const finalPool = pool.length > 0 ? pool : COMPANION_PROFILES;
+  return finalPool[Math.floor(Math.random() * finalPool.length)].id;
 }
 
 export function getGunItem(weaponId: WeaponId, tier: GunBrandTier): GunCatalogItem | undefined {

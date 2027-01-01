@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { TacticalAudio } from './audio';
+import { FootstepSurface, TacticalAudio } from './audio';
 import { CHARACTERS, DEFAULT_SETTINGS, MAPS, WEAPON_ORDER, WEAPONS } from './constants';
 import {
   CharacterId,
+  CompanionChatMsg,
+  CompanionInviteSnapshot,
+  CompanionTargetDoor,
   GameMode,
   GamePhase,
   GameSettings,
@@ -16,6 +19,7 @@ import {
   PingType,
   ProjectedPing,
   RemotePlayerUpdate,
+  SuiteGatherStage,
   TeamId,
   TouchInput,
   VehicleKind,
@@ -27,6 +31,7 @@ import type { MultiplayerClient } from './multiplayer';
 import {
   MaternityCutsceneRig,
   MorningCutsceneRig,
+  RealisticHumanRig,
   WardrobeCutsceneRig,
   buildMaternityHospitalCutscene,
   buildMorningBedroomCutscene,
@@ -40,6 +45,8 @@ import { ViceCityRuntimeData, createDetailedVehicleRig } from './viceCityWorld';
 import {
   AMBULANCE_CALL_FEE,
   BankAccountState,
+  COMPANION_PROFILES,
+  CompanionProfile,
   DEFAULT_POCKET_CAP,
   GUN_CATALOG,
   GunBrandTier,
@@ -57,6 +64,7 @@ import {
   getGunItem,
   importViceSaveCode,
   loadViceSave,
+  pickFreshCompanionId,
   pushTransaction,
   saveViceSave,
 } from './viceEconomy';
@@ -125,6 +133,10 @@ interface Combatant {
   aiTimer: number;
   aiStrafeDir: number;
   aiSkill: number;
+  knockVx?: number;
+  knockVz?: number;
+  staggerPitch?: number;
+  staggerRoll?: number;
 }
 
 interface Vehicle {
@@ -143,7 +155,14 @@ interface Vehicle {
   hp: number;
   driverId: number | null;
   aiTraffic?: boolean;
+  trafficLoop?: number;
   trafficWpIndex?: number;
+  cruiseSpeed?: number;
+  knockVx?: number;
+  knockVz?: number;
+  jamTimer?: number;
+  smokeTimer?: number;
+  prevSpeed?: number;
 }
 
 interface AmbientNpc {
@@ -167,9 +186,15 @@ interface AmbientNpc {
   callingPhone?: boolean;
   callTimer?: number;
   punchCooldown?: number;
+  chaseTimer?: number;
+  doorBangCooldown?: number;
   fireCooldown: number;
   walkCycle: number;
   waitTimer: number;
+  knockVx?: number;
+  knockVz?: number;
+  staggerTimer?: number;
+  staggerPitch?: number;
 }
 
 interface Projectile {
@@ -262,6 +287,20 @@ export class BattleRoyaleEngine {
   private interiorLootCoords: { x: number; z: number; y: number; label: string }[] = [];
   private waterMesh: THREE.Mesh | null = null;
   private waterTexture: THREE.CanvasTexture | null = null;
+  private worldTimeHours = 9.5;
+  private nightFactor = 0;
+  private streetLampMats: THREE.MeshStandardMaterial[] = [];
+  private nightWindowMats: THREE.MeshStandardMaterial[] = [];
+  private headlightBeam: THREE.PointLight | null = null;
+  private rainPoints: THREE.Points | null = null;
+  private rainGeo: THREE.BufferGeometry | null = null;
+  private rainMat: THREE.PointsMaterial | null = null;
+  private rainActive = false;
+  private rainIntensity = 0;
+  private weatherTimer = 72;
+  private tmpColorA = new THREE.Color();
+  private tmpColorB = new THREE.Color();
+  private tmpColorC = new THREE.Color();
   private practiceMode = false;
   private viceData: ViceCityRuntimeData | null = null;
   private ambientNpcs: AmbientNpc[] = [];
@@ -278,9 +317,18 @@ export class BattleRoyaleEngine {
   private injuryPct = 0;
   private frustrationPct = 12;
   private energyPct = 92;
+  private immunityPct = 78;
+  private homeActivity: 'sleeping' | 'cooking' | 'walking_to_dine' | 'eating' | 'showering' | null = null;
+  private homeActivityTimer = 0;
+  private homePrevSunIntensity = 2.3;
   private storyCooldownUntil = 0;
   private activeModal: ViceModalKind = null;
   private phoneOpen = false;
+  private bookedHotelRoom: string | null = null;
+  private hotelElevatorFloor = 1;
+  private hotelShowerActiveSuite: string | null = null;
+  private hotelShowerTimer = 0;
+  private hotelTvOnMap: Record<string, boolean> = {};
   private viceSaveTimer = 0;
   private rescueAmbulanceId: number | null = null;
   private ambulanceActive = false;
@@ -291,6 +339,15 @@ export class BattleRoyaleEngine {
   private wantedCooldownPct = 0;
   private policeSeenTimer = 0;
   private policeSpawnTimer = 0;
+  private pickpocketChaseSec = 0;
+  private pickpocketChaserName: string | null = null;
+  private pickpocketDoorBlocked = false;
+  private companionInvite: CompanionInviteSnapshot = this.createDefaultCompanionInvite();
+  private invitedNpc: AmbientNpc | null = null;
+  private inviteKnockCooldown = 0;
+  private inviteOldWaitTimer = 0;
+  private inviteOrigDest: { kind: CompanionTargetDoor; suiteNo: string | null; x: number; y: number; z: number } | null = null;
+  private inviteChatSeq = 1;
   private taskCompleted = false;
   private oxygenPct = 100;
   private flyVerticalInput: -1 | 0 | 1 = 0;
@@ -299,6 +356,19 @@ export class BattleRoyaleEngine {
   private storyTimer = 0;
   private storyStepDuration = 0;
   private storyPartner: AmbientNpc | null = null;
+  private suiteGatherActive = false;
+  private suiteGatherStage: SuiteGatherStage = 'sofa_chat';
+  private suiteGatherTimer = 0;
+  private suiteGatherDuration = 0;
+  private suiteGatherPartner: AmbientNpc | null = null;
+  private suiteGatherSuiteNo: string | null = null;
+  private suiteGatherFirstShower: 'player' | 'partner' | null = null;
+  private suiteGatherPlayerShowered = false;
+  private suiteGatherPartnerShowered = false;
+  private suiteGatherOutfitIdx = 0;
+  private suiteGatherSofaLineIdx = 0;
+  private equippedOutfitIdx: number | null = null;
+  private suiteShowerRig: RealisticHumanRig | null = null;
   private nightSleepRig: THREE.Group | null = null;
   private wardrobeRig: WardrobeCutsceneRig | null = null;
   private morningRig: MorningCutsceneRig | null = null;
@@ -403,6 +473,8 @@ export class BattleRoyaleEngine {
   private pttActive = false;
   private rotatedViewport = false;
   private playerSprinting = false;
+  private footstepDistAccum = 0;
+  private aiTrafficHornCooldown = 0;
   private touch: TouchInput = {
     moveX: 0, moveZ: 0, lookDx: 0, lookDy: 0, firing: false, ads: false, sprint: false, crouch: false, jumpQueued: false,
   };
@@ -420,6 +492,8 @@ export class BattleRoyaleEngine {
   private tracerMatEnemy = new THREE.MeshBasicMaterial({ color: 0xff6b52 });
   private sparkGeo = new THREE.BoxGeometry(0.16, 0.16, 0.16);
   private sparkMat = new THREE.MeshBasicMaterial({ color: 0xd9c29c });
+  private smokeGeo = new THREE.SphereGeometry(0.28, 6, 5);
+  private smokeMat = new THREE.MeshBasicMaterial({ color: 0x3a3e42, transparent: true, opacity: 0.55 });
 
   constructor(
     container: HTMLElement,
@@ -557,6 +631,32 @@ export class BattleRoyaleEngine {
 
     this.muzzleLight = new THREE.PointLight(0xffc966, 0, 14, 2);
     this.scene.add(this.muzzleLight);
+
+    // Single mobile-friendly dynamic headlight illumination pool for player vehicle at night
+    this.headlightBeam = new THREE.PointLight(0xfff1c9, 0, 32, 1.4);
+    this.scene.add(this.headlightBeam);
+
+    // Lightweight single-draw-call rain particle system (750 streaks following player)
+    const count = 750;
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      positions[i * 3] = (Math.random() - 0.5) * 68;
+      positions[i * 3 + 1] = Math.random() * 30;
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 68;
+    }
+    this.rainGeo = new THREE.BufferGeometry();
+    this.rainGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.rainMat = new THREE.PointsMaterial({
+      color: 0xcbe4f7,
+      size: 0.24,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.rainPoints = new THREE.Points(this.rainGeo, this.rainMat);
+    this.rainPoints.frustumCulled = false;
+    this.rainPoints.visible = false;
+    this.scene.add(this.rainPoints);
   }
 
   private setupZoneVisuals(): void {
@@ -630,6 +730,7 @@ export class BattleRoyaleEngine {
     this.doors = built.doors;
     this.furniture = built.furniture;
     this.viceData = built.viceData ?? null;
+    this.cacheNightEmissiveMaterials();
 
     this.reportLoad(64, 'গাড়ি, লুট ও ক্যারেক্টার স্পন হচ্ছে...');
     await this.yieldForPaint();
@@ -679,9 +780,152 @@ export class BattleRoyaleEngine {
     this.doors = built.doors;
     this.furniture = built.furniture;
     this.viceData = built.viceData ?? null;
+    this.cacheNightEmissiveMaterials();
 
     this.resetZoneForMap();
     this.spawnInitialShowcase();
+  }
+
+  private cacheNightEmissiveMaterials(): void {
+    const lampSet = new Set<THREE.MeshStandardMaterial>();
+    const winSet = new Set<THREE.MeshStandardMaterial>();
+    this.worldGroup.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (obj.name === 'streetLampBulb' && obj.material instanceof THREE.MeshStandardMaterial) {
+        lampSet.add(obj.material);
+      } else if (obj.name === 'nightWindow' && obj.material instanceof THREE.MeshStandardMaterial) {
+        winSet.add(obj.material);
+      }
+    });
+    this.streetLampMats = Array.from(lampSet);
+    this.nightWindowMats = Array.from(winSet);
+  }
+
+  private updateDayNightAndWeather(player: Combatant | null, dt: number): void {
+    if (this.mapConfig.id !== 'vice_city') {
+      if (this.rainPoints) this.rainPoints.visible = false;
+      if (this.headlightBeam) this.headlightBeam.intensity = 0;
+      return;
+    }
+
+    // Smooth tropical weather cycling (clear 70-105s <-> refreshing rain 26-38s)
+    this.weatherTimer -= dt;
+    if (this.weatherTimer <= 0) {
+      this.rainActive = !this.rainActive;
+      this.weatherTimer = this.rainActive ? 26 + Math.random() * 12 : 70 + Math.random() * 35;
+      if (this.rainActive) {
+        this.showNote('শহরে হালকা বৃষ্টি শুরু হয়েছে!');
+      }
+    }
+    this.rainIntensity = THREE.MathUtils.damp(this.rainIntensity, this.rainActive ? 1 : 0, 1.2, dt);
+
+    // Pause sky override during sleep/story cutscenes
+    if (!this.storyActive && !this.maternityActive && this.homeActivity !== 'sleeping') {
+      // Full 24h cycle in ~320 seconds (5.3 min)
+      this.worldTimeHours = (this.worldTimeHours + dt * 0.075) % 24;
+      const h = this.worldTimeHours;
+
+      // Compute smooth day elevation & nightFactor (0 = day, 1 = full night)
+      const sunAngle = ((h - 6) / 12) * Math.PI; // 6am horizon -> 12pm zenith -> 6pm horizon
+      const sinElev = Math.sin(sunAngle);
+      const dayT = THREE.MathUtils.clamp((sinElev + 0.18) / 0.52, 0, 1);
+      const duskT = THREE.MathUtils.clamp(1 - Math.abs(sinElev) / 0.32, 0, 1);
+      this.nightFactor = 1 - dayT;
+
+      // Move sunlight smoothly across the sky dome
+      const sunX = Math.cos(sunAngle) * 165;
+      const sunY = Math.max(40, Math.abs(sinElev) * 175 + 28);
+      this.sunLight.position.set(sunX, sunY, 86);
+
+      // Sky color: bright cyan day -> warm sunset orange -> deep indigo night
+      const skyDay = this.tmpColorA.setHex(this.mapConfig.skyHex);
+      const skyNight = this.tmpColorB.setHex(0x0d162a);
+      skyDay.lerp(skyNight, this.nightFactor);
+      if (duskT > 0.02) {
+        skyDay.lerp(this.tmpColorC.setHex(0xe08d58), duskT * 0.52);
+      }
+      if (this.rainIntensity > 0.01) {
+        skyDay.lerp(this.tmpColorC.setHex(0x4b5c6e), this.rainIntensity * 0.42);
+      }
+      if (this.scene.background instanceof THREE.Color) {
+        this.scene.background.copy(skyDay);
+      } else {
+        this.scene.background = skyDay.clone();
+      }
+
+      // Match fog smoothly to sky + slightly thicker mist during rain
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.copy(skyDay);
+        const fogScale = this.settings.graphics === 'low' ? 1.35 : this.settings.graphics === 'high' ? 0.82 : 1.0;
+        this.scene.fog.density = this.mapConfig.fogDensity * fogScale * (1 + this.rainIntensity * 0.95);
+      }
+
+      // Sunlight & Hemisphere balance
+      const sunDay = this.tmpColorA.setHex(this.mapConfig.sunHex);
+      const sunMoon = this.tmpColorB.setHex(0x7ca2d6);
+      sunDay.lerp(sunMoon, this.nightFactor);
+      if (duskT > 0.05) sunDay.lerp(this.tmpColorC.setHex(0xffa45b), duskT * 0.55);
+      this.sunLight.color.copy(sunDay);
+      this.sunLight.intensity = THREE.MathUtils.lerp(this.mapConfig.sunIntensity, 0.46, this.nightFactor) * (1 - this.rainIntensity * 0.32);
+
+      this.hemiLight.intensity = THREE.MathUtils.lerp(0.92, 0.38, this.nightFactor) * (1 - this.rainIntensity * 0.15);
+    }
+
+    // Light up boulevard streetlights & 3D skyscraper/mall windows smoothly at dusk/night
+    const lampGlow = 0.12 + this.nightFactor * 2.5;
+    for (const m of this.streetLampMats) {
+      m.emissiveIntensity = lampGlow;
+    }
+    const winGlow = 0.05 + this.nightFactor * 0.78;
+    for (const m of this.nightWindowMats) {
+      m.emissiveIntensity = winGlow;
+    }
+
+    // Vehicle headlight emissive bulbs + dynamic forward beam when player drives at night
+    const headHex = this.nightFactor > 0.25 ? 0xffffff : 0xdbeafe;
+    for (const v of this.vehicles) {
+      for (const hl of v.rig.headlights) {
+        if (hl.material instanceof THREE.MeshBasicMaterial || hl.material instanceof THREE.MeshStandardMaterial) {
+          if (hl.material.color.getHex() !== headHex) hl.material.color.setHex(headHex);
+        }
+      }
+    }
+    if (this.headlightBeam) {
+      if (player && player.inVehicleId !== null && this.nightFactor > 0.22) {
+        const pv = this.vehicles.find((vh) => vh.id === player.inVehicleId);
+        if (pv) {
+          const fx = -Math.sin(pv.yaw);
+          const fz = -Math.cos(pv.yaw);
+          this.headlightBeam.position.set(pv.x + fx * 6.8, pv.y + 1.8, pv.z + fz * 6.8);
+          this.headlightBeam.intensity = this.nightFactor * 2.8;
+        } else {
+          this.headlightBeam.intensity = 0;
+        }
+      } else {
+        this.headlightBeam.intensity = 0;
+      }
+    }
+
+    // Animate falling rain streaks centered around the player
+    if (this.rainPoints && this.rainGeo && this.rainMat && player) {
+      if (this.rainIntensity > 0.02) {
+        this.rainPoints.visible = true;
+        this.rainMat.opacity = this.rainIntensity * 0.56;
+        this.rainPoints.position.set(player.x, player.y, player.z);
+        const pos = this.rainGeo.getAttribute('position') as THREE.BufferAttribute;
+        const arr = pos.array as Float32Array;
+        const fall = dt * 28;
+        for (let i = 0; i < arr.length; i += 3) {
+          arr[i + 1] -= fall;
+          if (arr[i + 1] < -2) {
+            arr[i + 1] = 28;
+          }
+        }
+        pos.needsUpdate = true;
+      } else {
+        this.rainPoints.visible = false;
+      }
+    }
   }
 
   private resetZoneForMap(): void {
@@ -721,19 +965,32 @@ export class BattleRoyaleEngine {
     this.injuryPct = base.injuryPct ?? 0;
     this.frustrationPct = base.frustrationPct ?? 12;
     this.energyPct = base.energyPct ?? 92;
+    this.immunityPct = base.immunityPct ?? 78;
     this.storyCooldownUntil = base.storyCooldownUntil ?? 0;
     this.depositedCash = this.safeCash + (this.bankAccount.opened ? this.bankAccount.balance : 0);
     this.wantedStars = 0;
     this.wantedCooldownPct = 0;
     this.policeSeenTimer = 0;
     this.policeSpawnTimer = 0;
+    this.pickpocketChaseSec = 0;
+    this.pickpocketChaserName = null;
+    this.pickpocketDoorBlocked = false;
     this.taskCompleted = Boolean(base.taskCompleted || this.depositedCash >= this.targetCash);
     this.oxygenPct = 100;
     this.flyVerticalInput = 0;
     this.activeModal = null;
     this.phoneOpen = false;
+    this.bookedHotelRoom = base.bookedHotelRoom ?? null;
+    this.hotelElevatorFloor = 1;
+    this.hotelShowerActiveSuite = null;
+    this.hotelShowerTimer = 0;
+    this.hotelTvOnMap = {};
+    this.equippedOutfitIdx = saved?.equippedOutfitIdx ?? null;
     this.ambulanceActive = false;
     this.rescueAmbulanceId = null;
+    this.resetCompanionInvite();
+    this.exitSuiteGather(true);
+    this.exitHomeActivity(true);
     this.exitMaternityCutscene(true);
     this.exitStory(true);
     if (this.viceData) {
@@ -765,8 +1022,11 @@ export class BattleRoyaleEngine {
     save.injuryPct = Math.round(this.injuryPct);
     save.frustrationPct = Math.round(this.frustrationPct);
     save.energyPct = Math.round(this.energyPct);
+    save.immunityPct = Math.round(this.immunityPct);
     save.storyCooldownUntil = this.storyCooldownUntil;
     save.taskCompleted = this.taskCompleted;
+    save.bookedHotelRoom = this.bookedHotelRoom;
+    save.equippedOutfitIdx = this.equippedOutfitIdx;
     saveViceSave(save);
   }
 
@@ -778,7 +1038,7 @@ export class BattleRoyaleEngine {
     }
   }
 
-  private spendFromAccountOrPocket(amount: number, label: string, source: 'shop' | 'hospital' | 'phone'): boolean {
+  private spendFromAccountOrPocket(amount: number, label: string, source: 'shop' | 'hospital' | 'phone' | 'hotel'): boolean {
     if (this.bankAccount.opened && this.bankAccount.balance >= amount) {
       this.bankAccount.balance -= amount;
       this.bankAccount = pushTransaction(this.bankAccount, label, -amount, source);
@@ -823,6 +1083,14 @@ export class BattleRoyaleEngine {
     this.combatants = [];
     this.ambientNpcs.forEach((n) => this.scene.remove(n.rig.group));
     this.ambientNpcs = [];
+    if (this.invitedNpc) {
+      this.scene.remove(this.invitedNpc.rig.group);
+      this.invitedNpc = null;
+    }
+    if (this.suiteShowerRig) {
+      this.scene.remove(this.suiteShowerRig.group);
+      this.suiteShowerRig = null;
+    }
     if (this.morningRig) {
       this.scene.remove(this.morningRig.group);
       this.morningRig = null;
@@ -872,7 +1140,14 @@ export class BattleRoyaleEngine {
           hp: 100,
           driverId: null,
           aiTraffic: Boolean(sp.aiTraffic),
-          trafficWpIndex: i % Math.max(1, this.viceData!.trafficWaypoints.length),
+          trafficLoop: sp.trafficLoop ?? 0,
+          trafficWpIndex: sp.trafficWpIndex ?? (i % Math.max(1, this.viceData!.trafficWaypoints.length)),
+          cruiseSpeed: sp.cruiseSpeed ?? 10.5,
+          knockVx: 0,
+          knockVz: 0,
+          jamTimer: 0,
+          smokeTimer: 0,
+          prevSpeed: sp.aiTraffic ? (sp.cruiseSpeed ?? 10) : 0,
         });
       });
       return;
@@ -1131,6 +1406,22 @@ export class BattleRoyaleEngine {
       // Vice City is an open-world story map: no Battle Royale shrinking zone bots!
       this.practiceMode = true;
       this.totalAliveStart = 1;
+      const savedVice = loadViceSave();
+      if (savedVice) {
+        player.x = savedVice.playerX;
+        player.z = savedVice.playerZ;
+        player.y = Math.max(this.mapConfig.waterY, groundHeightAt(player.x, player.z, this.mapConfig));
+        player.yaw = savedVice.playerYaw;
+        player.hp = THREE.MathUtils.clamp(savedVice.hp || 100, 25, player.maxHp);
+        if (savedVice.weaponReserveAmmo) {
+          player.reserve = { ...player.reserve, ...savedVice.weaponReserveAmmo };
+        }
+        if (savedVice.activeWeaponId) player.weaponId = savedVice.activeWeaponId;
+      }
+      if (player.rig.weaponGroup) player.rig.weaponGroup.visible = !this.weaponHolstered;
+      if (this.equippedOutfitIdx !== null) {
+        this.applySuiteOutfitSet(this.equippedOutfitIdx);
+      }
       return;
     }
 
@@ -1280,6 +1571,8 @@ export class BattleRoyaleEngine {
     });
     this.remoteAvatars.clear();
     this.audio.updateVehicleEngine(false, 0);
+    this.audio.updateSiren(false, 1, false);
+    this.audio.updateAmbience(false, { indoors: false, rainIntensity: 0, inWater: false, speedRatio: 0 });
     if (document.pointerLockElement === this.renderer.domElement) {
       document.exitPointerLock();
     }
@@ -1548,6 +1841,8 @@ export class BattleRoyaleEngine {
       distanceTraveled: Math.round(this.distanceTraveled),
     };
     this.audio.updateVehicleEngine(false, 0);
+    this.audio.updateSiren(false, 1, false);
+    this.audio.updateAmbience(false, { indoors: false, rainIntensity: 0, inWater: false, speedRatio: 0 });
     if (document.pointerLockElement === this.renderer.domElement) {
       document.exitPointerLock();
     }
@@ -1558,6 +1853,8 @@ export class BattleRoyaleEngine {
     this.paused = paused;
     if (paused) {
       this.audio.updateVehicleEngine(false, 0);
+      this.audio.updateSiren(false, 1, false);
+      this.audio.updateAmbience(false, { indoors: false, rainIntensity: 0, inWater: false, speedRatio: 0 });
       this.keys.clear();
       this.mouseDown = false;
       this.rightMouseDown = false;
@@ -1616,6 +1913,62 @@ export class BattleRoyaleEngine {
   public closeViceModal(): void {
     this.activeModal = null;
     this.emitHud();
+  }
+
+  public bookHotelSuite(roomNo: string): boolean {
+    if (!this.viceData) return false;
+    const suite = this.viceData.hotelSuites.find((s) => s.roomNo === roomNo);
+    if (!suite) return false;
+    if (this.bookedHotelRoom === roomNo) {
+      this.showNote(`রুম ${roomNo} ইতিমধ্যেই আপনার নামে বুক করা আছে!`);
+      return false;
+    }
+    if (!this.spendFromAccountOrPocket(suite.price, `৫-স্টার হোটেল বুকিং: রুম ${suite.roomNo}`, 'hotel')) {
+      return false;
+    }
+    this.bookedHotelRoom = suite.roomNo;
+    this.activeModal = null;
+    this.persistViceSave();
+    this.audio.playHealComplete();
+    this.showNote(`রুম ${suite.roomNo} (${suite.label}) বুক হয়েছে! লিফট দিয়ে ${suite.floor} তলায় যান।`);
+    this.emitHud();
+    return true;
+  }
+
+  public selectHotelFloor(floor: number): void {
+    const p = this.getPlayer();
+    if (!p || !this.viceData) return;
+    const idx = THREE.MathUtils.clamp(Math.round(floor) - 1, 0, this.viceData.hotelFloorYs.length - 1);
+    const targetY = this.viceData.hotelFloorYs[idx];
+    const el = this.viceData.hotelElevatorPos;
+    p.x = el.x;
+    p.y = targetY;
+    p.z = el.z;
+    p.vy = 0;
+    p.grounded = true;
+    p.rig.group.position.set(p.x, p.y, p.z);
+    this.hotelElevatorFloor = idx + 1;
+    this.activeModal = null;
+    this.audio.playReloadClick();
+    const floorNames = ['১ম তলা — গ্র্যান্ড লবি', '২য় তলা — স্ট্যান্ডার্ড স্যুইট', '৩য় তলা — ডিলাক্স স্যুইট', '৪র্থ তলা — রয়্যাল ভিআইপি', '৫ম তলা — রুফটপ স্কাই-পুল'];
+    this.showNote(`লিফট থেমেছে: ${floorNames[idx] ?? `${idx + 1} তলা`}`);
+    this.emitHud();
+  }
+
+  private getCurrentHotelFloor(x: number, y: number, z: number): number | null {
+    if (!this.viceData) return null;
+    const hc = this.viceData.hotelCenter;
+    if (Math.abs(x - hc.x) > 15.5 || Math.abs(z - hc.z) > 11.5) return null;
+    let bestFloor = 1;
+    let bestDiff = 999;
+    this.viceData.hotelFloorYs.forEach((fy, i) => {
+      const d = Math.abs(y - fy);
+      if (d < bestDiff) {
+        bestDiff = d;
+        bestFloor = i + 1;
+      }
+    });
+    return bestFloor;
   }
 
   public openBankAccount(name: string, pin: string, initialDeposit: number): boolean {
@@ -1841,6 +2194,28 @@ export class BattleRoyaleEngine {
       return;
     }
     if (service === 'police') {
+      if (this.wantedStars === 0 && this.pickpocketChaseSec > 0) {
+        let cleared = false;
+        for (const n of this.ambientNpcs) {
+          if (n.hostile && (n.chaseTimer ?? 0) > 0) {
+            n.hostile = false;
+            n.alerted = false;
+            n.chaseTimer = 0;
+            n.rig.rightArm.rotation.x = 0;
+            cleared = true;
+          }
+        }
+        this.pickpocketChaseSec = 0;
+        this.pickpocketChaserName = null;
+        this.pickpocketDoorBlocked = false;
+        if (cleared) {
+          this.audio.playAirdropHorn();
+          this.showNote('পুলিশের সাইরেন শুনে ধাওয়াকারীরা পালিয়ে গেছে!');
+          this.phoneOpen = false;
+          this.emitHud();
+          return;
+        }
+      }
       this.showNote('পুলিশ কন্ট্রোল রুম: আপনার লোকেশন নথিভুক্ত হয়েছে। শান্ত থাকুন।');
       return;
     }
@@ -1872,16 +2247,1103 @@ export class BattleRoyaleEngine {
     this.showNote('অ্যাম্বুলেন্স সাইরেন বাজিয়ে আপনার লোকেশনে আসছে!');
   }
 
-  public sleepAtSafeHouseBed(): void {
+  private createDefaultCompanionInvite(lastIds: string[] = []): CompanionInviteSnapshot {
+    const first = COMPANION_PROFILES[0];
+    return {
+      phase: 'idle',
+      companionId: first.id,
+      companionName: first.name,
+      styleLabel: first.styleLabel,
+      askingPrice: first.askPrice,
+      minAcceptPrice: first.minAcceptPrice,
+      agreedPrice: null,
+      haggleRounds: 0,
+      paid: false,
+      paymentMethod: null,
+      targetKind: 'house_front',
+      targetSuiteNo: null,
+      distanceM: 0,
+      chat: [],
+      lastCompanionIds: lastIds,
+    };
+  }
+
+  private pushCompanionChat(sender: CompanionChatMsg['sender'], text: string): void {
+    this.companionInvite.chat = [
+      ...this.companionInvite.chat,
+      { id: this.inviteChatSeq++, sender, text, ts: Date.now() },
+    ].slice(-24);
+  }
+
+  private getDefaultTargetForPlayer(): { kind: CompanionTargetDoor; suiteNo: string | null } {
     const p = this.getPlayer();
-    if (!p) return;
-    p.hp = Math.min(p.maxHp - this.injuryPct * 0.55, p.hp + 35);
-    this.frustrationPct = Math.max(0, this.frustrationPct - 55);
-    this.energyPct = 100;
-    this.audio.playHealComplete();
-    this.showNote('আরামদায়ক বিশ্রাম শেষ — এনার্জি ১০০% ও স্ট্রেস কমেছে!');
-    this.persistViceSave();
+    if (p && this.viceData && this.bookedHotelRoom) {
+      const hc = this.viceData.hotelCenter;
+      if (this.getCurrentHotelFloor(p.x, p.y, p.z) !== null || Math.hypot(p.x - hc.x, p.z - hc.z) < 28) {
+        return { kind: 'hotel_suite', suiteNo: this.bookedHotelRoom };
+      }
+    }
+    if (p && this.viceData) {
+      const bd = this.viceData.safeHouseBackDoorPos;
+      if (Math.hypot(p.x - bd.x, p.z - bd.z) < 9.5) {
+        return { kind: 'house_back', suiteNo: null };
+      }
+    }
+    return { kind: 'house_front', suiteNo: null };
+  }
+
+  private getCompanionDestinationCoords(kind: CompanionTargetDoor, suiteNo: string | null): {
+    waitPos: { x: number; y: number; z: number };
+    insidePos: { x: number; y: number; z: number };
+    doorId: number | null;
+    label: string;
+  } | null {
+    if (!this.viceData) return null;
+    const sh = this.viceData.safeHousePos;
+    if (kind === 'hotel_suite' && suiteNo) {
+      const suite = this.viceData.hotelSuites.find((s) => s.roomNo === suiteNo);
+      const door = suite ? this.doors.find((d) => d.id === suite.doorId) : undefined;
+      if (suite && door) {
+        return {
+          waitPos: { x: door.x + 1.0, y: suite.floorY, z: this.viceData.hotelCenter.z },
+          insidePos: { x: suite.centerX - 0.5, y: suite.floorY, z: suite.centerZ },
+          doorId: suite.doorId,
+          label: `৫-স্টার হোটেল স্যুইট ${suite.roomNo}`,
+        };
+      }
+    }
+    if (kind === 'house_back') {
+      return {
+        waitPos: { x: -59.3, y: sh.y, z: 70.6 },
+        insidePos: { x: -59.6, y: sh.y, z: 74.4 },
+        doorId: this.viceData.safeHouseBackDoorId,
+        label: 'বাড়ির পেছনের ২য় দরজা',
+      };
+    }
+    return {
+      waitPos: { x: -68.0, y: sh.y, z: 89.3 },
+      insidePos: { x: -68.8, y: sh.y, z: 84.8 },
+      doorId: this.viceData.safeHouseDoorId,
+      label: 'বাড়ির সামনের দরজা',
+    };
+  }
+
+  private isPlayerAtCompanionDest(player: Combatant, kind: CompanionTargetDoor, suiteNo: string | null): boolean {
+    if (!this.viceData) return false;
+    if (kind === 'hotel_suite' && suiteNo) {
+      const suite = this.viceData.hotelSuites.find((s) => s.roomNo === suiteNo);
+      if (!suite) return false;
+      const hc = this.viceData.hotelCenter;
+      return Math.abs(player.x - hc.x) < 18 && Math.abs(player.z - hc.z) < 14 && Math.abs(player.y - suite.floorY) < 4.5;
+    }
+    return Math.hypot(player.x - (-68), player.z - 80) < 17;
+  }
+
+  public resetCompanionInvite(): void {
+    const keepRecent = [...this.companionInvite.lastCompanionIds];
+    if (this.invitedNpc) {
+      this.scene.remove(this.invitedNpc.rig.group);
+      this.invitedNpc = null;
+    }
+    this.inviteKnockCooldown = 0;
+    this.inviteOldWaitTimer = 0;
+    this.inviteOrigDest = null;
+    this.companionInvite = this.createDefaultCompanionInvite(keepRecent);
     this.emitHud();
+  }
+
+  public startCompanionCall(requestedId?: string): void {
+    if (this.ownedPhoneTier <= 0) {
+      this.showNote('আগে মোবাইল শপ থেকে ফোন কিনুন!');
+      return;
+    }
+    if (this.invitedNpc) {
+      this.scene.remove(this.invitedNpc.rig.group);
+      this.invitedNpc = null;
+    }
+    const chosenId =
+      !requestedId || requestedId === 'random'
+        ? pickFreshCompanionId(this.companionInvite.lastCompanionIds)
+        : requestedId;
+    const profile: CompanionProfile =
+      COMPANION_PROFILES.find((c) => c.id === chosenId) ?? COMPANION_PROFILES[0];
+    const defDest = this.getDefaultTargetForPlayer();
+    const destInfo = this.getCompanionDestinationCoords(defDest.kind, defDest.suiteNo);
+    const recent = [...this.companionInvite.lastCompanionIds];
+
+    this.companionInvite = {
+      phase: 'negotiating',
+      companionId: profile.id,
+      companionName: profile.name,
+      styleLabel: profile.styleLabel,
+      askingPrice: profile.askPrice,
+      minAcceptPrice: profile.minAcceptPrice,
+      agreedPrice: null,
+      haggleRounds: 0,
+      paid: false,
+      paymentMethod: null,
+      targetKind: defDest.kind,
+      targetSuiteNo: defDest.suiteNo,
+      distanceM: 0,
+      chat: [],
+      lastCompanionIds: recent,
+    };
+    const destText = destInfo?.label ?? 'আমার বাসায়';
+    this.pushCompanionChat('player', `হ্যালো ${profile.name}, ফ্রি আছো? এখন ${destText}-এ আসতে পারবে?`);
+    this.pushCompanionChat(
+      'her',
+      `হ্যাঁ ফ্রি আছি! আসব তবে আজকের ভাড়া ${formatTaka(profile.askPrice)} লাগবে। তুমি কত দেবে বলো?`,
+    );
+    this.audio.playPhoneRing();
+    this.emitHud();
+  }
+
+  public setCompanionTargetDoor(kind: CompanionTargetDoor): void {
+    if (kind === 'hotel_suite' && !this.bookedHotelRoom) {
+      this.showNote('৫-স্টার হোটেলে আগে রিসেপশন থেকে একটি রুম বুক করুন!');
+      return;
+    }
+    this.companionInvite.targetKind = kind;
+    this.companionInvite.targetSuiteNo = kind === 'hotel_suite' ? this.bookedHotelRoom : null;
+    const info = this.getCompanionDestinationCoords(kind, this.companionInvite.targetSuiteNo);
+    if (info) {
+      this.pushCompanionChat('system', `ঠিকানা নির্ধারিত: ${info.label}`);
+    }
+    this.emitHud();
+  }
+
+  public sendCompanionHaggleOffer(rawOffer: number): void {
+    if (this.companionInvite.phase !== 'negotiating') return;
+    const offer = Math.max(50, Math.round(rawOffer));
+    const c = this.companionInvite;
+    this.pushCompanionChat('player', `আমি ${formatTaka(offer)} দিতে পারব — এই ভাড়ায় রাজি?`);
+    c.haggleRounds += 1;
+
+    if (offer >= c.askingPrice || offer >= c.minAcceptPrice) {
+      c.agreedPrice = offer;
+      c.phase = 'agreed';
+      this.pushCompanionChat(
+        'her',
+        `আচ্ছা ঠিক আছে, তোমার কথায় ${formatTaka(offer)}-তেই রাজি হলাম! ক্যাশ না মোবাইল ব্যাংকিং-এ পে করবে?`,
+      );
+    } else if (offer >= Math.round(c.minAcceptPrice * 0.72) && c.haggleRounds < 3) {
+      const nextAsk = Math.max(c.minAcceptPrice, Math.round((c.askingPrice + offer) * 0.52 / 10) * 10);
+      c.askingPrice = nextAsk;
+      this.pushCompanionChat(
+        'her',
+        `উফ, ${formatTaka(offer)} একদম কম হয়ে যায়! শেষ কথা ${formatTaka(nextAsk)} দাও, এখনি বের হচ্ছি।`,
+      );
+    } else {
+      c.askingPrice = c.minAcceptPrice;
+      this.pushCompanionChat(
+        'her',
+        `এর নিচে যাওয়া সম্ভব না! কমপক্ষে ${formatTaka(c.minAcceptPrice)} দিলে এখনি রওনা হব।`,
+      );
+    }
+    this.audio.playPhoneRing();
+    this.emitHud();
+  }
+
+  public acceptCompanionCurrentAsk(): void {
+    if (this.companionInvite.phase !== 'negotiating') return;
+    this.sendCompanionHaggleOffer(this.companionInvite.askingPrice);
+  }
+
+  public confirmCompanionPayAndCome(method: 'cash' | 'mobile_banking'): boolean {
+    const p = this.getPlayer();
+    if (!p || !this.viceData) return false;
+    const c = this.companionInvite;
+    const price = c.agreedPrice ?? c.askingPrice;
+
+    if (method === 'mobile_banking') {
+      if (!this.bankAccount.opened) {
+        this.showNote('মোবাইল ব্যাংকিং করতে আগে কেন্দ্রীয় ব্যাংকে অ্যাকাউন্ট খুলুন, অথবা ক্যাশ দিন!');
+        return false;
+      }
+      if (this.bankAccount.balance < price) {
+        this.showNote(`ব্যাংকে পর্যাপ্ত ব্যালেন্স নেই! প্রয়োজন ${formatTaka(price)}`);
+        return false;
+      }
+      this.bankAccount.balance -= price;
+      this.bankAccount = pushTransaction(this.bankAccount, `সঙ্গিনী ভাড়া (${c.companionName})`, -price, 'phone');
+      this.syncTotalProgress();
+    } else {
+      if (this.carriedCash >= price) {
+        this.carriedCash -= price;
+      } else if (Math.hypot(p.x - (-68), p.z - 80) < 16 && this.safeCash >= price) {
+        this.safeCash -= price;
+        this.syncTotalProgress();
+      } else {
+        this.showNote(`পকেটে পর্যাপ্ত ক্যাশ নেই! প্রয়োজন ${formatTaka(price)}`);
+        return false;
+      }
+    }
+
+    c.paid = true;
+    c.paymentMethod = method;
+    c.lastCompanionIds = [...c.lastCompanionIds.filter((x) => x !== c.companionId), c.companionId].slice(-4);
+
+    const dest = this.getCompanionDestinationCoords(c.targetKind, c.targetSuiteNo);
+    if (!dest) return false;
+    this.inviteOrigDest = {
+      kind: c.targetKind,
+      suiteNo: c.targetSuiteNo,
+      x: dest.waitPos.x,
+      y: dest.waitPos.y,
+      z: dest.waitPos.z,
+    };
+
+    const profile = COMPANION_PROFILES.find((cp) => cp.id === c.companionId) ?? COMPANION_PROFILES[0];
+    if (this.invitedNpc) {
+      this.scene.remove(this.invitedNpc.rig.group);
+      this.invitedNpc = null;
+    }
+
+    const angle = Math.random() * Math.PI * 2;
+    const spawnDist = 42 + Math.random() * 14;
+    const sx = THREE.MathUtils.clamp(dest.waitPos.x + Math.cos(angle) * spawnDist, -185, 175);
+    const sz = THREE.MathUtils.clamp(dest.waitPos.z + Math.sin(angle) * spawnDist, -175, 165);
+    const sy = groundHeightAt(sx, sz, this.mapConfig);
+
+    const rig = createRealisticHumanMesh(profile.shirtHex, false, {
+      gender: 'female',
+      armed: false,
+      showPack: false,
+      uniformHex: profile.shirtHex,
+      pantsHex: profile.pantsHex,
+      skinHex: profile.skinHex,
+      hairHex: profile.hairHex,
+    });
+    rig.teamRing.visible = false;
+    rig.group.position.set(sx, sy, sz);
+    this.scene.add(rig.group);
+
+    this.invitedNpc = {
+      id: 98000 + Math.floor(Math.random() * 900),
+      rig,
+      name: profile.name,
+      gender: 'female',
+      role: 'citizen',
+      skinHex: profile.skinHex,
+      hairHex: profile.hairHex,
+      x: sx,
+      y: sy,
+      z: sz,
+      yaw: 0,
+      goalX: dest.waitPos.x,
+      goalZ: dest.waitPos.z,
+      hp: 100,
+      alive: true,
+      alerted: false,
+      fireCooldown: 0,
+      walkCycle: 0,
+      waitTimer: 0,
+    };
+
+    c.phase = 'traveling';
+    c.distanceM = Math.round(Math.hypot(sx - dest.waitPos.x, sz - dest.waitPos.z));
+    this.inviteKnockCooldown = 0.5;
+    this.inviteOldWaitTimer = 0;
+
+    const payTxt = method === 'mobile_banking' ? 'মোবাইল ব্যাংকিং-এ' : 'ক্যাশ';
+    this.pushCompanionChat(
+      'her',
+      `${payTxt} ${formatTaka(price)} পেয়েছি! আমি রওনা দিয়েছি — ${dest.label}-এর বাইরে এসে নক করছি।`,
+    );
+    this.audio.playHealComplete();
+    this.persistViceSave();
+    this.showNote(`${profile.name} আপনার ঠিকানায় রওনা হয়েছে (${dest.label})!`);
+    this.emitHud();
+    return true;
+  }
+
+  public relocateInvitedCompanionHere(): void {
+    const p = this.getPlayer();
+    if (!p || !this.viceData || !this.invitedNpc) return;
+    const c = this.companionInvite;
+
+    let nextKind: CompanionTargetDoor = 'house_front';
+    let nextSuite: string | null = null;
+    const hc = this.viceData.hotelCenter;
+    if (this.bookedHotelRoom && (this.getCurrentHotelFloor(p.x, p.y, p.z) !== null || Math.hypot(p.x - hc.x, p.z - hc.z) < 28)) {
+      nextKind = 'hotel_suite';
+      nextSuite = this.bookedHotelRoom;
+    } else if (Math.hypot(p.x - this.viceData.safeHouseBackDoorPos.x, p.z - this.viceData.safeHouseBackDoorPos.z) < 12) {
+      nextKind = 'house_back';
+    } else if (Math.hypot(p.x - (-68), p.z - 80) < 20) {
+      nextKind = 'house_front';
+    } else if (this.bookedHotelRoom) {
+      nextKind = 'hotel_suite';
+      nextSuite = this.bookedHotelRoom;
+    }
+
+    c.targetKind = nextKind;
+    c.targetSuiteNo = nextSuite;
+    const dest = this.getCompanionDestinationCoords(nextKind, nextSuite);
+    if (!dest) return;
+
+    this.inviteOrigDest = {
+      kind: nextKind,
+      suiteNo: nextSuite,
+      x: dest.waitPos.x,
+      y: dest.waitPos.y,
+      z: dest.waitPos.z,
+    };
+    c.phase = 'traveling';
+    this.inviteOldWaitTimer = 0;
+    this.inviteKnockCooldown = 0.5;
+    this.pushCompanionChat('player', `আমি এখন ${dest.label}-এ আছি — এখানে চলে আসো!`);
+    this.pushCompanionChat('her', `আচ্ছা ঠিক আছে! আমি এখন ${dest.label}-এ চলে আসছি।`);
+    this.audio.playPhoneRing();
+    this.showNote(`${c.companionName} এখন ${dest.label}-এর দিকে আসছে!`);
+    this.emitHud();
+  }
+
+  public letInvitedCompanionInside(): void {
+    if (!this.invitedNpc || !this.viceData) return;
+    const c = this.companionInvite;
+    const dest = this.getCompanionDestinationCoords(c.targetKind, c.targetSuiteNo);
+    if (!dest) return;
+
+    if (dest.doorId !== null) {
+      const door = this.doors.find((d) => d.id === dest.doorId);
+      if (door && !door.open) {
+        door.open = true;
+        this.openDoorObsSet.add(door.obstacleIndex);
+      }
+    }
+    this.invitedNpc.x = dest.insidePos.x;
+    this.invitedNpc.y = dest.insidePos.y;
+    this.invitedNpc.z = dest.insidePos.z;
+    this.invitedNpc.rig.group.position.set(dest.insidePos.x, dest.insidePos.y, dest.insidePos.z);
+    this.invitedNpc.rig.rightArm.rotation.x = 0;
+    c.phase = 'inside';
+    c.distanceM = 0;
+    this.audio.playReloadClick();
+    this.pushCompanionChat('her', `ভিতরে এসেছি! ঘরে এসে পাশে দাঁড়িয়ে কথা বলো।`);
+    this.showNote(`${c.companionName} ভিতরে এসেছে! পাশে গিয়ে [E / কথা বলুন] চাপুন।`);
+    this.emitHud();
+  }
+
+  private readonly suiteOutfitPalette = [
+    { playerHex: 0x3b82f6, partnerHex: 0xe14b7b, label: 'রয়্যাল নীল ও গোলাপি' },
+    { playerHex: 0x1e293b, partnerHex: 0xd97706, label: 'ক্লাসিক ডার্ক ও গোল্ডেন' },
+    { playerHex: 0x7c3aed, partnerHex: 0x10b981, label: 'পার্পল নাইট ও এমারেল্ড' },
+  ];
+
+  private getSuiteGatherVenue() {
+    if (!this.viceData) return null;
+    const suite = this.suiteGatherSuiteNo
+      ? this.viceData.hotelSuites.find((s) => s.roomNo === this.suiteGatherSuiteNo)
+      : undefined;
+    if (suite) {
+      const isNorth = suite.roomNo.endsWith('03') || suite.roomNo.endsWith('04');
+      const outDir = isNorth ? -1 : 1;
+      return {
+        locationLabel: `৫-স্টার হোটেল রুম ${suite.roomNo}`,
+        sofa1: { x: suite.sofaPos.x - 0.14, y: suite.floorY - 0.06, z: suite.sofaPos.z - 0.44 },
+        sofa2: { x: suite.sofaPos.x - 0.14, y: suite.floorY - 0.06, z: suite.sofaPos.z + 0.44 },
+        sofaYaw: Math.PI * 0.5,
+        sofaCam: { x: suite.sofaPos.x - 2.35, y: suite.floorY + 1.55, z: suite.sofaPos.z + 1.45 },
+        sofaLook: { x: suite.sofaPos.x - 0.25, y: suite.floorY + 1.05, z: suite.sofaPos.z },
+        showerStand: { x: suite.showerPos.x, y: suite.floorY, z: suite.showerPos.z },
+        playerShowerYaw: Math.PI * 0.5,
+        partnerShowerYaw: -Math.PI * 0.5,
+        showerCam: { x: suite.showerPos.x - 2.25, y: suite.floorY + 1.52, z: suite.showerPos.z - outDir * 0.22 },
+        showerLook: { x: suite.showerPos.x, y: suite.floorY + 1.25, z: suite.showerPos.z },
+        showerFx: suite.showerFx,
+        wardrobe1: { x: suite.wardrobePos.x - 0.15, y: suite.floorY, z: suite.wardrobePos.z - 0.48 },
+        wardrobe2: { x: suite.wardrobePos.x - 0.15, y: suite.floorY, z: suite.wardrobePos.z + 0.48 },
+        wardrobeYaw: -Math.PI * 0.5,
+        wardrobeCam: { x: suite.wardrobePos.x - 2.65, y: suite.floorY + 1.65, z: suite.wardrobePos.z + 1.3 },
+        wardrobeLook: { x: suite.wardrobePos.x + 0.1, y: suite.floorY + 1.25, z: suite.wardrobePos.z },
+        bedStand1: { x: suite.bedPos.x - 0.48, y: suite.floorY, z: suite.bedPos.z - outDir * 2.05 },
+        bedStand2: { x: suite.bedPos.x + 0.48, y: suite.floorY, z: suite.bedPos.z - outDir * 2.05 },
+        bedStandYaw: isNorth ? 0 : Math.PI,
+        bedLean1: { x: suite.bedPos.x - 0.52, y: suite.floorY + 0.25, z: suite.bedPos.z + outDir * 0.42 },
+        bedLean2: { x: suite.bedPos.x + 0.52, y: suite.floorY + 0.25, z: suite.bedPos.z + outDir * 0.42 },
+        bedLeanYaw: isNorth ? Math.PI : 0,
+        bedCam: { x: suite.bedPos.x + 2.35, y: suite.floorY + 1.88, z: suite.bedPos.z - outDir * 2.45 },
+        bedLook: { x: suite.bedPos.x, y: suite.floorY + 1.08, z: suite.bedPos.z + outDir * 0.28 },
+      };
+    }
+
+    const sh = this.viceData.safeHousePos;
+    const f2Y = this.viceData.safeHouseBedPos.y;
+    const wPos = this.viceData.safeHouseWardrobePos;
+    const bPos = this.viceData.safeHouseBedPos;
+    const sPos = this.viceData.safeHouseShowerPos;
+    return {
+      locationLabel: 'নিজের ডুপ্লেক্স বাড়ি',
+      sofa1: { x: -72.75, y: sh.y - 0.08, z: 83.35 },
+      sofa2: { x: -72.75, y: sh.y - 0.08, z: 84.25 },
+      sofaYaw: Math.PI * 0.5,
+      sofaCam: { x: -76.0, y: sh.y + 1.6, z: 85.4 },
+      sofaLook: { x: -72.6, y: sh.y + 1.1, z: 83.8 },
+      showerStand: { x: sPos.x, y: f2Y, z: sPos.z },
+      playerShowerYaw: -Math.PI * 0.22,
+      partnerShowerYaw: Math.PI * 0.85,
+      showerCam: { x: sPos.x + 3.1, y: f2Y + 1.55, z: sPos.z + 2.6 },
+      showerLook: { x: sPos.x, y: f2Y + 1.25, z: sPos.z },
+      showerFx: this.viceData.safeHouseShowerFx,
+      wardrobe1: { x: wPos.x - 0.6, y: f2Y, z: wPos.z + 0.2 },
+      wardrobe2: { x: wPos.x + 0.6, y: f2Y, z: wPos.z + 0.2 },
+      wardrobeYaw: 0,
+      wardrobeCam: { x: wPos.x, y: f2Y + 1.65, z: wPos.z + 2.9 },
+      wardrobeLook: { x: wPos.x, y: f2Y + 1.25, z: wPos.z - 0.5 },
+      bedStand1: { x: bPos.x + 2.2, y: f2Y, z: bPos.z - 0.5 },
+      bedStand2: { x: bPos.x + 2.2, y: f2Y, z: bPos.z + 0.5 },
+      bedStandYaw: Math.PI * 0.5,
+      bedLean1: { x: bPos.x - 0.24, y: f2Y + 0.25, z: bPos.z - 0.55 },
+      bedLean2: { x: bPos.x - 0.24, y: f2Y + 0.25, z: bPos.z + 0.55 },
+      bedLeanYaw: -Math.PI * 0.5,
+      bedCam: { x: bPos.x + 2.8, y: f2Y + 1.9, z: bPos.z + 2.0 },
+      bedLook: { x: bPos.x - 0.25, y: f2Y + 1.08, z: bPos.z },
+    };
+  }
+
+  public startSuiteGatherSequence(npc?: AmbientNpc): void {
+    const p = this.getPlayer();
+    const partner = npc ?? this.invitedNpc ?? this.findNearestCompanion(p?.x ?? 0, p?.z ?? 0, 5.5);
+    if (!p || !partner || !this.viceData) return;
+
+    const floorHere = this.getCurrentHotelFloor(p.x, p.y, p.z);
+    if (floorHere && this.bookedHotelRoom) {
+      this.suiteGatherSuiteNo = this.bookedHotelRoom;
+    } else if (this.companionInvite.targetKind === 'hotel_suite' && this.companionInvite.targetSuiteNo) {
+      this.suiteGatherSuiteNo = this.companionInvite.targetSuiteNo;
+    } else {
+      this.suiteGatherSuiteNo = null;
+    }
+
+    this.suiteGatherActive = true;
+    this.suiteGatherPartner = partner;
+    this.suiteGatherFirstShower = null;
+    this.suiteGatherPlayerShowered = false;
+    this.suiteGatherPartnerShowered = false;
+    this.suiteGatherSofaLineIdx = 0;
+    this.phoneOpen = false;
+    this.activeModal = null;
+    this.mouseDown = false;
+    this.rightMouseDown = false;
+    this.touch.firing = false;
+    this.touch.moveX = 0;
+    this.touch.moveZ = 0;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock();
+    }
+
+    this.applySuiteGatherStage('sofa_chat');
+    this.emitHud();
+  }
+
+  private applySuiteGatherStage(stage: SuiteGatherStage): void {
+    const p = this.getPlayer();
+    const partner = this.suiteGatherPartner;
+    const venue = this.getSuiteGatherVenue();
+    if (!p || !partner || !venue) return;
+
+    this.suiteGatherStage = stage;
+    this.suiteGatherTimer = 0;
+
+    if (this.suiteShowerRig) {
+      this.scene.remove(this.suiteShowerRig.group);
+      this.suiteShowerRig = null;
+    }
+    if (venue.showerFx) {
+      venue.showerFx.activeGlow.visible = stage === 'player_shower' || stage === 'partner_shower';
+      venue.showerFx.drops.forEach((d) => (d.visible = stage === 'player_shower' || stage === 'partner_shower'));
+    }
+
+    p.rig.group.rotation.order = 'XYZ';
+    p.rig.group.rotation.set(0, 0, 0);
+    p.rig.vestMesh.visible = false;
+    p.rig.helmetMesh.visible = false;
+    if (p.rig.packMesh) p.rig.packMesh.visible = false;
+    if (p.rig.weaponGroup) p.rig.weaponGroup.visible = false;
+    p.rig.leftLeg.rotation.set(0, 0, 0);
+    p.rig.rightLeg.rotation.set(0, 0, 0);
+    p.rig.leftArm.rotation.set(0.08, 0, 0);
+    p.rig.rightArm.rotation.set(0.08, 0, 0);
+
+    partner.rig.group.rotation.order = 'XYZ';
+    partner.rig.group.rotation.set(0, 0, 0);
+    partner.rig.leftLeg.rotation.set(0, 0, 0);
+    partner.rig.rightLeg.rotation.set(0, 0, 0);
+    partner.rig.leftArm.rotation.set(0.05, 0, 0);
+    partner.rig.rightArm.rotation.set(0.05, 0, 0);
+
+    if (stage === 'sofa_chat') {
+      this.suiteGatherDuration = 0;
+      p.rig.group.visible = true;
+      partner.rig.group.visible = true;
+      p.x = venue.sofa1.x;
+      p.y = venue.sofa1.y;
+      p.z = venue.sofa1.z;
+      p.yaw = venue.sofaYaw;
+      p.rig.group.position.set(p.x, p.y, p.z);
+      p.rig.group.rotation.y = p.yaw;
+      p.rig.leftLeg.rotation.x = 1.38;
+      p.rig.rightLeg.rotation.x = 1.38;
+
+      partner.x = venue.sofa2.x;
+      partner.y = venue.sofa2.y;
+      partner.z = venue.sofa2.z;
+      partner.yaw = venue.sofaYaw;
+      partner.rig.group.position.set(partner.x, partner.y, partner.z);
+      partner.rig.group.rotation.y = partner.yaw;
+      partner.rig.leftLeg.rotation.x = 1.38;
+      partner.rig.rightLeg.rotation.x = 1.38;
+    } else if (stage === 'player_shower') {
+      this.suiteGatherDuration = 6.0;
+      // Player inside rain shower facing front (male: full front view in shorts)
+      p.rig.group.visible = false;
+      partner.rig.group.visible = true;
+      partner.x = venue.sofa2.x;
+      partner.y = venue.sofa2.y;
+      partner.z = venue.sofa2.z;
+      partner.yaw = venue.sofaYaw;
+      partner.rig.group.position.set(partner.x, partner.y, partner.z);
+      partner.rig.group.rotation.y = partner.yaw;
+
+      const sRig = createRealisticHumanMesh(0x1e293b, false, {
+        gender: 'male',
+        armed: false,
+        showPack: false,
+        skinHex: '#cfa07c',
+        pantsHex: 0x1b2434,
+        bareChest: true,
+        bareArms: true,
+        bareLegs: true,
+        shortsHex: 0x1e3a5f,
+        facialHair: true,
+      });
+      sRig.teamRing.visible = false;
+      sRig.group.position.set(venue.showerStand.x, venue.showerStand.y, venue.showerStand.z);
+      sRig.group.rotation.y = venue.playerShowerYaw;
+      this.scene.add(sRig.group);
+      this.suiteShowerRig = sRig;
+      this.audio.playHealComplete();
+    } else if (stage === 'partner_shower') {
+      this.suiteGatherDuration = 6.0;
+      // Partner inside frosted-glass rain shower facing strictly AWAY (female: rear/back view in modest spa wrap!)
+      p.rig.group.visible = true;
+      partner.rig.group.visible = false;
+      p.x = venue.sofa1.x;
+      p.y = venue.sofa1.y;
+      p.z = venue.sofa1.z;
+      p.yaw = venue.sofaYaw;
+      p.rig.group.position.set(p.x, p.y, p.z);
+      p.rig.group.rotation.y = p.yaw;
+
+      const pShower = createRealisticHumanMesh(0xf8fafc, false, {
+        gender: 'female',
+        armed: false,
+        showPack: false,
+        skinHex: partner.skinHex,
+        hairHex: partner.hairHex,
+        uniformHex: 0xf8fafc,
+        pantsHex: 0xf1f5f9,
+      });
+      pShower.teamRing.visible = false;
+      pShower.group.position.set(venue.showerStand.x, venue.showerStand.y, venue.showerStand.z);
+      pShower.group.rotation.y = venue.partnerShowerYaw;
+      this.scene.add(pShower.group);
+      this.suiteShowerRig = pShower;
+      this.audio.playHealComplete();
+    } else if (stage === 'wardrobe_change') {
+      this.suiteGatherDuration = 0;
+      p.rig.group.visible = true;
+      partner.rig.group.visible = true;
+      p.x = venue.wardrobe1.x;
+      p.y = venue.wardrobe1.y;
+      p.z = venue.wardrobe1.z;
+      p.yaw = venue.wardrobeYaw;
+      p.rig.group.position.set(p.x, p.y, p.z);
+      p.rig.group.rotation.y = p.yaw;
+
+      partner.x = venue.wardrobe2.x;
+      partner.y = venue.wardrobe2.y;
+      partner.z = venue.wardrobe2.z;
+      partner.yaw = venue.wardrobeYaw;
+      partner.rig.group.position.set(partner.x, partner.y, partner.z);
+      partner.rig.group.rotation.y = partner.yaw;
+      this.applySuiteOutfitSet(this.suiteGatherOutfitIdx);
+    } else if (stage === 'bed_stand') {
+      this.suiteGatherDuration = 0;
+      p.rig.group.visible = true;
+      partner.rig.group.visible = true;
+      p.x = venue.bedStand1.x;
+      p.y = venue.bedStand1.y;
+      p.z = venue.bedStand1.z;
+      p.yaw = venue.bedStandYaw;
+      p.rig.group.position.set(p.x, p.y, p.z);
+      p.rig.group.rotation.y = p.yaw;
+
+      partner.x = venue.bedStand2.x;
+      partner.y = venue.bedStand2.y;
+      partner.z = venue.bedStand2.z;
+      partner.yaw = venue.bedStandYaw;
+      partner.rig.group.position.set(partner.x, partner.y, partner.z);
+      partner.rig.group.rotation.y = partner.yaw;
+    } else if (stage === 'bed_lean') {
+      this.suiteGatherDuration = 10.0;
+      p.rig.group.visible = true;
+      partner.rig.group.visible = true;
+      p.x = venue.bedLean1.x;
+      p.y = venue.bedLean1.y;
+      p.z = venue.bedLean1.z;
+      p.yaw = venue.bedLeanYaw;
+      p.rig.group.position.set(p.x, p.y, p.z);
+      p.rig.group.rotation.order = 'YXZ';
+      p.rig.group.rotation.set(0.58, p.yaw, 0);
+      p.rig.leftLeg.rotation.x = 0.94;
+      p.rig.rightLeg.rotation.x = 0.94;
+      p.rig.leftArm.rotation.x = -0.35;
+      p.rig.rightArm.rotation.x = -0.25;
+
+      partner.x = venue.bedLean2.x;
+      partner.y = venue.bedLean2.y;
+      partner.z = venue.bedLean2.z;
+      partner.yaw = venue.bedLeanYaw;
+      partner.rig.group.position.set(partner.x, partner.y, partner.z);
+      partner.rig.group.rotation.order = 'YXZ';
+      partner.rig.group.rotation.set(0.58, partner.yaw, 0);
+      partner.rig.leftLeg.rotation.x = 0.94;
+      partner.rig.rightLeg.rotation.x = 0.94;
+      partner.rig.leftArm.rotation.x = -0.28;
+      partner.rig.rightArm.rotation.x = -0.32;
+    }
+  }
+
+  public chooseSuiteFirstShower(who: 'player' | 'partner'): void {
+    if (!this.suiteGatherActive) return;
+    this.suiteGatherFirstShower = who;
+    this.applySuiteGatherStage(who === 'player' ? 'player_shower' : 'partner_shower');
+    this.emitHud();
+  }
+
+  public cycleSuiteSofaLine(): void {
+    if (!this.suiteGatherActive) return;
+    this.suiteGatherSofaLineIdx = (this.suiteGatherSofaLineIdx + 1) % 3;
+    this.emitHud();
+  }
+
+  public selectSuiteOutfit(idx: number): void {
+    this.suiteGatherOutfitIdx = Math.max(0, idx % this.suiteOutfitPalette.length);
+    this.equippedOutfitIdx = this.suiteGatherOutfitIdx;
+    this.applySuiteOutfitSet(this.suiteGatherOutfitIdx);
+    this.persistViceSave();
+    this.audio.playReloadClick();
+    this.emitHud();
+  }
+
+  private applySuiteOutfitSet(idx: number): void {
+    const opt = this.suiteOutfitPalette[idx % this.suiteOutfitPalette.length];
+    const p = this.getPlayer();
+    if (p) p.rig.uniformMat.color.setHex(opt.playerHex);
+    if (this.suiteGatherPartner) {
+      this.suiteGatherPartner.rig.uniformMat.color.setHex(opt.partnerHex);
+    }
+  }
+
+  public advanceSuiteGatherStage(): void {
+    if (!this.suiteGatherActive) return;
+    const st = this.suiteGatherStage;
+    if (st === 'sofa_chat') {
+      this.chooseSuiteFirstShower('player');
+      return;
+    }
+    if (st === 'player_shower') {
+      this.suiteGatherPlayerShowered = true;
+      this.applySuiteGatherStage(this.suiteGatherPartnerShowered ? 'wardrobe_change' : 'partner_shower');
+    } else if (st === 'partner_shower') {
+      this.suiteGatherPartnerShowered = true;
+      this.applySuiteGatherStage(this.suiteGatherPlayerShowered ? 'wardrobe_change' : 'player_shower');
+    } else if (st === 'wardrobe_change') {
+      this.applySuiteGatherStage('bed_stand');
+    } else if (st === 'bed_stand') {
+      this.applySuiteGatherStage('bed_lean');
+    } else if (st === 'bed_lean') {
+      this.exitSuiteGather(false);
+      return;
+    }
+    this.emitHud();
+  }
+
+  public exitSuiteGather(silent = false): void {
+    if (!this.suiteGatherActive && !this.suiteShowerRig) return;
+    const venue = this.getSuiteGatherVenue();
+    if (venue?.showerFx) {
+      venue.showerFx.activeGlow.visible = false;
+      venue.showerFx.drops.forEach((d) => (d.visible = false));
+    }
+    if (this.suiteShowerRig) {
+      this.scene.remove(this.suiteShowerRig.group);
+      this.suiteShowerRig = null;
+    }
+    const p = this.getPlayer();
+    if (p) {
+      p.rig.group.visible = p.inVehicleId === null;
+      p.rig.group.rotation.order = 'XYZ';
+      p.rig.group.rotation.set(0, p.yaw, 0);
+      p.rig.vestMesh.visible = p.armor > 0;
+      p.rig.helmetMesh.visible = p.helmet > 0;
+      if (p.rig.packMesh) p.rig.packMesh.visible = this.mapConfig.id !== 'vice_city';
+      if (p.rig.weaponGroup) p.rig.weaponGroup.visible = !this.weaponHolstered;
+      p.rig.leftLeg.rotation.set(0, 0, 0);
+      p.rig.rightLeg.rotation.set(0, 0, 0);
+      p.rig.leftArm.rotation.set(0.65, 0, 0);
+      p.rig.rightArm.rotation.set(0, 0, 0);
+      if (venue && this.suiteGatherStage === 'bed_lean') {
+        p.x = venue.bedStand1.x;
+        p.y = venue.bedStand1.y;
+        p.z = venue.bedStand1.z;
+        p.rig.group.position.set(p.x, p.y, p.z);
+      }
+    }
+    if (this.suiteGatherPartner) {
+      const part = this.suiteGatherPartner;
+      part.rig.group.visible = true;
+      part.rig.group.rotation.order = 'XYZ';
+      part.rig.group.rotation.set(0, part.yaw, 0);
+      part.rig.leftLeg.rotation.set(0, 0, 0);
+      part.rig.rightLeg.rotation.set(0, 0, 0);
+      part.rig.leftArm.rotation.set(0.05, 0, 0);
+      part.rig.rightArm.rotation.set(0, 0, 0);
+      if (venue && this.suiteGatherStage === 'bed_lean') {
+        part.x = venue.bedStand2.x;
+        part.y = venue.bedStand2.y;
+        part.z = venue.bedStand2.z;
+        part.rig.group.position.set(part.x, part.y, part.z);
+      }
+      this.suiteGatherPartner = null;
+    }
+    this.suiteGatherActive = false;
+    this.suiteGatherStage = 'sofa_chat';
+    this.suiteGatherTimer = 0;
+    this.suiteGatherDuration = 0;
+    if (!silent) {
+      if (p) {
+        p.hp = p.maxHp;
+        p.isBleeding = false;
+        p.bleedRate = 0;
+      }
+      this.injuryPct = 0;
+      this.frustrationPct = 0;
+      this.energyPct = 100;
+      this.immunityPct = 100;
+      this.audio.playHealComplete();
+      this.persistViceSave();
+      this.showNote('বিশ্রাম ও রুম গেট-টুগেদার সম্পন্ন! হেলথ ১০০%, ইনজুরি ০%, এনার্জি ১০০%!');
+      this.emitHud();
+    }
+  }
+
+  private getSuiteGatherDialogue(): { speaker: string; line: string } {
+    const name = this.suiteGatherPartner?.name ?? 'সঙ্গিনী';
+    const st = this.suiteGatherStage;
+    if (st === 'sofa_chat') {
+      const lines = [
+        {
+          speaker: name,
+          line: `"রুমটা দারুণ সাজানো—ফুল, লাইটিং, টিভি সব মিলিয়ে অসাধারণ! বলো, কে আগে ফ্রেশ হয়ে শাওয়ার নেবে?"`,
+        },
+        {
+          speaker: 'আপনি',
+          line: `"শহরের সারা দিনের ধকল আজ একদম কমে গেল ${name}... আগে একজন ফ্রেশ হয়ে নিই, তারপর দুজনে আরাম করব।"`,
+        },
+        {
+          speaker: name,
+          line: `"তুমি চাইলে আগে গোসল করে নাও, নাহলে বলো আমি আগে গিয়ে ফ্রেশ হয়ে আসি!"`,
+        },
+      ];
+      return lines[this.suiteGatherSofaLineIdx % lines.length];
+    }
+    if (st === 'player_shower') {
+      return {
+        speaker: 'আপনি',
+        line: `"ঠান্ডা-গরম বৃষ্টির মতো শাওয়ারে সারা দিনের ক্লান্তি ধুয়ে যাচ্ছে... একটু পরেই ফ্রেশ হয়ে বের হচ্ছি!"`,
+      };
+    }
+    if (st === 'partner_shower') {
+      return {
+        speaker: name,
+        line: `"হালকা গরম পানিতে শাওয়ারটা খুব আরামদায়ক... আর কিছুক্ষণের মধ্যেই ফ্রেশ হয়ে আসছি!"`,
+      };
+    }
+    if (st === 'wardrobe_change') {
+      const setLabel = this.suiteOutfitPalette[this.suiteGatherOutfitIdx]?.label ?? '';
+      return {
+        speaker: name,
+        line: `"ওয়ারড্রোবের নতুন পোশাক (${setLabel}) দুজনকে দারুণ মানিয়েছে! এবার বিছানার কাছে চলো..."`,
+      };
+    }
+    if (st === 'bed_stand') {
+      return {
+        speaker: name,
+        line: `"ফুলের সুবাস আর মৃদু আলোয় ঘরটা ভীষণ সুন্দর লাগছে... চলো দুজনে বিছানায় হেলান দিয়ে আরাম করে শুয়ে পড়ি?"`,
+      };
+    }
+    return {
+      speaker: `${name} ও আপনি`,
+      line: `"নরম বালিশ আর হেডবোর্ডে হেলান দিয়ে একসাথে বিশ্রাম ও গল্প... পুরো শরীর ও মন সতেজ হয়ে উঠেছে!"`,
+    };
+  }
+
+  public sleepAtSafeHouseBed(): void {
+    this.startHomeSleepCutscene();
+  }
+
+  public startHomeSleepCutscene(): void {
+    const p = this.getPlayer();
+    if (!p || !this.viceData || this.homeActivity) return;
+    this.activeModal = null;
+    this.phoneOpen = false;
+    this.homePrevSunIntensity = this.sunLight.intensity;
+    this.homeActivity = 'sleeping';
+    this.homeActivityTimer = 0;
+    const bed = this.viceData.safeHouseBedPos;
+    p.x = bed.x;
+    p.y = bed.y + 0.55;
+    p.z = bed.z;
+    p.yaw = Math.PI * 0.5;
+    p.rig.group.position.set(p.x, p.y, p.z);
+    p.rig.group.rotation.set(-Math.PI * 0.48, p.yaw, 0);
+    if (p.rig.weaponGroup) p.rig.weaponGroup.visible = false;
+    this.emitHud();
+  }
+
+  public startCookAndDineSequence(): void {
+    const p = this.getPlayer();
+    if (!p || !this.viceData || this.homeActivity) return;
+    this.activeModal = null;
+    this.phoneOpen = false;
+    this.homeActivity = 'cooking';
+    this.homeActivityTimer = 0;
+    const ck = this.viceData.safeHouseCookPos;
+    p.x = ck.x;
+    p.y = ck.y;
+    p.z = ck.z;
+    p.yaw = Math.PI; // face North toward stove
+    p.rig.group.position.set(p.x, p.y, p.z);
+    p.rig.group.rotation.set(0, p.yaw, 0);
+    if (p.rig.weaponGroup) p.rig.weaponGroup.visible = false;
+    if (this.viceData.safeHouseKitchenFx) {
+      this.viceData.safeHouseKitchenFx.flame.visible = true;
+      this.viceData.safeHouseKitchenFx.foodPlate.visible = false;
+      this.viceData.safeHouseKitchenFx.steam.forEach((s) => (s.visible = true));
+    }
+    const kitchenDoor = this.doors.find((d) => d.id === 9002);
+    if (kitchenDoor && !kitchenDoor.open) {
+      kitchenDoor.open = true;
+      if (kitchenDoor.obstacleIndex >= 0 && this.obstacles[kitchenDoor.obstacleIndex]) {
+        this.openDoorObsSet.add(kitchenDoor.obstacleIndex);
+      }
+    }
+    this.emitHud();
+  }
+
+  public startShowerCutscene(): void {
+    const p = this.getPlayer();
+    if (!p || !this.viceData || this.homeActivity) return;
+    this.activeModal = null;
+    this.phoneOpen = false;
+    this.homeActivity = 'showering';
+    this.homeActivityTimer = 0;
+    const sh = this.viceData.safeHouseShowerPos;
+    p.x = sh.x;
+    p.y = sh.y;
+    p.z = sh.z;
+    p.yaw = Math.PI * 0.5;
+    p.rig.group.position.set(p.x, p.y, p.z);
+    p.rig.group.rotation.set(0, p.yaw, 0);
+    if (p.rig.weaponGroup) p.rig.weaponGroup.visible = false;
+    if (this.viceData.safeHouseShowerFx) {
+      this.viceData.safeHouseShowerFx.activeGlow.visible = true;
+      this.viceData.safeHouseShowerFx.drops.forEach((d) => (d.visible = true));
+    }
+    this.emitHud();
+  }
+
+  public exitHomeActivity(silent = false): void {
+    const prev = this.homeActivity;
+    this.homeActivity = null;
+    this.homeActivityTimer = 0;
+    const p = this.getPlayer();
+    if (this.viceData?.safeHouseKitchenFx) {
+      this.viceData.safeHouseKitchenFx.flame.visible = false;
+      this.viceData.safeHouseKitchenFx.steam.forEach((s) => (s.visible = false));
+      this.viceData.safeHouseKitchenFx.foodPlate.visible = false;
+      this.viceData.safeHouseKitchenFx.pot.rotation.set(0, 0, 0);
+    }
+    if (this.viceData?.safeHouseShowerFx) {
+      this.viceData.safeHouseShowerFx.activeGlow.visible = false;
+      this.viceData.safeHouseShowerFx.drops.forEach((d) => (d.visible = false));
+    }
+    if (prev === 'sleeping') {
+      this.sunLight.intensity = this.homePrevSunIntensity || 2.3;
+      if (p && this.viceData) {
+        p.x = this.viceData.safeHouseBedPos.x + 2.4;
+        p.y = this.viceData.safeHouseBedPos.y;
+        p.z = this.viceData.safeHouseBedPos.z;
+      }
+    }
+    if (p) {
+      p.rig.group.rotation.set(0, p.yaw, 0);
+      p.rig.rightArm.rotation.set(0, 0, 0);
+      p.rig.leftArm.rotation.set(0, 0, 0);
+      p.rig.rightLeg.rotation.set(0, 0, 0);
+      p.rig.leftLeg.rotation.set(0, 0, 0);
+      p.rig.group.position.set(p.x, p.y, p.z);
+      if (p.rig.weaponGroup) p.rig.weaponGroup.visible = !this.weaponHolstered;
+    }
+    if (!silent && prev) {
+      this.persistViceSave();
+      this.emitHud();
+    }
+  }
+
+  private updateHomeActivity(p: Combatant, dt: number): void {
+    if (!this.homeActivity || !this.viceData) return;
+    this.homeActivityTimer += dt;
+    const t = this.homeActivityTimer;
+
+    if (this.homeActivity === 'sleeping') {
+      // Smoothly dim sunlight to calm night rest then rise gently into bright morning!
+      const dim = t < 2.2 ? Math.min(1, t / 1.1) : Math.max(0, 1 - (t - 2.2) / 1.4);
+      this.sunLight.intensity = THREE.MathUtils.lerp(this.homePrevSunIntensity || 2.3, 0.55, dim);
+      if (t >= 3.2) {
+        // Wake up sitting/standing back upright
+        const wakeT = Math.min(1, (t - 3.2) / 1.0);
+        p.x = THREE.MathUtils.lerp(this.viceData.safeHouseBedPos.x, this.viceData.safeHouseBedPos.x + 2.4, wakeT);
+        p.y = THREE.MathUtils.lerp(this.viceData.safeHouseBedPos.y + 0.55, this.viceData.safeHouseBedPos.y, wakeT);
+        p.rig.group.position.set(p.x, p.y, p.z);
+        p.rig.group.rotation.x = THREE.MathUtils.lerp(-Math.PI * 0.48, 0, wakeT);
+      }
+      if (t >= 4.5) {
+        p.hp = Math.min(p.maxHp - this.injuryPct * 0.45, p.hp + 35);
+        this.frustrationPct = Math.max(0, this.frustrationPct - 55);
+        this.energyPct = 100;
+        this.immunityPct = Math.min(100, this.immunityPct + 10);
+        this.worldTimeHours = 7.5; // Wake up to bright fresh morning sunrise!
+        this.audio.playHealComplete();
+        this.showNote('সকাল হয়ে গেছে! ঘুম থেকে উঠলেন — এনার্জি ১০০% ও ইমিউনিটি +১০%।');
+        this.exitHomeActivity(false);
+      }
+      return;
+    }
+
+    if (this.homeActivity === 'cooking') {
+      const fx = this.viceData.safeHouseKitchenFx;
+      if (fx) {
+        const flicker = 0.85 + Math.sin(t * 28) * 0.18;
+        fx.flame.scale.set(flicker, 0.85 + Math.cos(t * 22) * 0.25, flicker);
+        fx.pot.rotation.z = Math.sin(t * 6) * 0.04;
+        fx.steam.forEach((s, idx) => {
+          const cycle = (t * 1.15 + idx * 0.25) % 1;
+          s.position.y = 1.78 + cycle * 1.35;
+          s.position.x = 3.4 + Math.sin(t * 3 + idx) * 0.12;
+          s.scale.setScalar(0.65 + cycle * 0.75);
+        });
+      }
+      // Subtle stirring arm motion
+      p.rig.rightArm.rotation.x = -0.85 + Math.sin(t * 7) * 0.18;
+      p.rig.rightArm.rotation.z = Math.cos(t * 7) * 0.14;
+      if (t >= 5.0) {
+        if (fx) {
+          fx.flame.visible = false;
+          fx.steam.forEach((s) => (s.visible = false));
+          fx.pot.rotation.set(0, 0, 0);
+          fx.foodPlate.visible = true;
+        }
+        p.rig.rightArm.rotation.set(0, 0, 0);
+        this.homeActivity = 'walking_to_dine';
+        this.homeActivityTimer = 0;
+        this.emitHud();
+      }
+      return;
+    }
+
+    if (this.homeActivity === 'walking_to_dine') {
+      const dine = this.viceData.safeHouseDiningPos;
+      // Smooth curved path: kitchen stove -> doorway -> dining table chair
+      const ck = this.viceData.safeHouseCookPos;
+      const midX = ck.x - 0.6;
+      const midZ = dine.z + 3.2;
+      const wt = Math.min(1, t / 2.2);
+      const ease = wt < 0.5 ? 2 * wt * wt : 1 - Math.pow(-2 * wt + 2, 2) / 2;
+      if (ease < 0.45) {
+        const s = ease / 0.45;
+        p.x = THREE.MathUtils.lerp(ck.x, midX, s);
+        p.z = THREE.MathUtils.lerp(ck.z, midZ, s);
+      } else {
+        const s = (ease - 0.45) / 0.55;
+        p.x = THREE.MathUtils.lerp(midX, dine.x, s);
+        p.z = THREE.MathUtils.lerp(midZ, dine.z, s);
+      }
+      p.y = dine.y;
+      p.yaw = Math.atan2(-(midX - p.x), -(dine.z - p.z));
+      p.rig.group.position.set(p.x, p.y, p.z);
+      p.rig.group.rotation.y = p.yaw;
+      p.rig.leftLeg.rotation.x = Math.sin(t * 10) * 0.45;
+      p.rig.rightLeg.rotation.x = -Math.sin(t * 10) * 0.45;
+      p.rig.leftArm.rotation.x = -Math.sin(t * 10) * 0.35;
+      p.rig.rightArm.rotation.x = Math.sin(t * 10) * 0.35;
+      if (wt >= 1) {
+        p.rig.leftLeg.rotation.x = 0;
+        p.rig.rightLeg.rotation.x = 0;
+        p.rig.leftArm.rotation.x = 0;
+        p.rig.rightArm.rotation.x = 0;
+        p.x = dine.x;
+        p.z = dine.z;
+        p.yaw = Math.PI; // face North toward dining table
+        p.rig.group.rotation.y = p.yaw;
+        this.homeActivity = 'eating';
+        this.homeActivityTimer = 0;
+        this.emitHud();
+      }
+      return;
+    }
+
+    if (this.homeActivity === 'eating') {
+      p.rig.group.position.set(p.x, p.y - 0.18, p.z); // lowered gently sitting at dining chair
+      p.rig.rightArm.rotation.x = -0.9 + Math.sin(t * 5.2) * 0.25;
+      p.rig.leftArm.rotation.x = -0.5;
+      if (t >= 4.5) {
+        p.rig.group.position.set(p.x, p.y, p.z);
+        this.injuryPct = Math.max(0, this.injuryPct - 18);
+        p.hp = Math.min(p.maxHp, p.hp + 40);
+        this.energyPct = Math.min(100, this.energyPct + 45);
+        this.immunityPct = Math.min(100, this.immunityPct + 22);
+        this.frustrationPct = Math.max(0, this.frustrationPct - 20);
+        this.audio.playHealComplete();
+        this.showNote('খাওয়া শেষ — হেলথ +৪০, ইনজুরি -১৮%, এনার্জি +৪৫% ও ইমিউনিটি +২২%!');
+        this.exitHomeActivity(false);
+      }
+      return;
+    }
+
+    if (this.homeActivity === 'showering') {
+      const fx = this.viceData.safeHouseShowerFx;
+      if (fx) {
+        fx.drops.forEach((d, idx) => {
+          const cycle = (t * 2.8 + idx * 0.13) % 1;
+          d.position.y = 4.2 + 2.2 - cycle * 1.95;
+        });
+      }
+      p.rig.leftArm.rotation.x = -0.4 + Math.sin(t * 4) * 0.15;
+      p.rig.rightArm.rotation.x = -0.4 + Math.cos(t * 4) * 0.15;
+      if (t >= 4.0) {
+        this.energyPct = Math.min(100, this.energyPct + 35);
+        this.frustrationPct = Math.max(0, this.frustrationPct - 35);
+        this.immunityPct = Math.min(100, this.immunityPct + 15);
+        this.injuryPct = Math.max(0, this.injuryPct - 6);
+        this.audio.playHealComplete();
+        this.showNote('শাওয়ার সম্পন্ন — ফ্রেশনেস ও ইমিউনিটি +১৫% বেড়েছে!');
+        this.exitHomeActivity(false);
+      }
+    }
   }
 
   public startMaternityCutscene(): void {
@@ -2097,6 +3559,13 @@ export class BattleRoyaleEngine {
   private startCompanionStory(npc: AmbientNpc): void {
     const p = this.getPlayer();
     if (!p || !this.viceData) return;
+    if (
+      (this.invitedNpc && npc.id === this.invitedNpc.id) ||
+      this.getCurrentHotelFloor(p.x, p.y, p.z) !== null
+    ) {
+      this.startSuiteGatherSequence(npc);
+      return;
+    }
     const remMs = this.storyCooldownUntil - Date.now();
     if (remMs > 0) {
       const remSec = Math.ceil(remMs / 1000);
@@ -2183,6 +3652,11 @@ export class BattleRoyaleEngine {
       if (shDoor) {
         shDoor.open = false;
         this.openDoorObsSet.delete(shDoor.obstacleIndex);
+      }
+      const shBackDoor = this.doors.find((d) => d.id === this.viceData?.safeHouseBackDoorId);
+      if (shBackDoor) {
+        shBackDoor.open = false;
+        this.openDoorObsSet.delete(shBackDoor.obstacleIndex);
       }
       this.scene.background = new THREE.Color(0x526488);
       this.sunLight.color.setHex(0xffc99e);
@@ -2308,6 +3782,7 @@ export class BattleRoyaleEngine {
       near.aiTraffic = false;
       p.inVehicleId = near.id;
       p.healTimer = 0;
+      this.footstepDistAccum = 0;
       p.rig.group.visible = false;
       const msg =
         near.kind === 'helicopter'
@@ -2353,10 +3828,19 @@ export class BattleRoyaleEngine {
   }
 
   private findNearestCompanion(x: number, z: number, maxDist: number): AmbientNpc | null {
+    const p = this.getPlayer();
+    if (this.invitedNpc && this.invitedNpc.alive && this.companionInvite.phase === 'inside') {
+      const dy = p ? Math.abs(p.y - this.invitedNpc.y) : 0;
+      if (dy < 2.6 && Math.hypot(x - this.invitedNpc.x, z - this.invitedNpc.z) < maxDist) {
+        return this.invitedNpc;
+      }
+    }
     let best: AmbientNpc | null = null;
     let bestD = maxDist;
     for (const n of this.ambientNpcs) {
       if (!n.alive || n.gender !== 'female' || n.role !== 'citizen') continue;
+      const dy = p ? Math.abs(p.y - n.y) : 0;
+      if (dy > 2.6) continue;
       const d = Math.hypot(x - n.x, z - n.z);
       if (d < bestD) {
         bestD = d;
@@ -2417,17 +3901,29 @@ export class BattleRoyaleEngine {
         }
       }
 
-      // 0d. Safe House Safe Box / Vault
-      if (Math.hypot(p.x - this.viceData.safeHouseSafePos.x, p.z - this.viceData.safeHouseSafePos.z) < 3.6) {
+      // 0d. Safe House Safe Box / Vault (height-aware upstairs)
+      if (Math.abs(p.y - this.viceData.safeHouseSafePos.y) < 2.2 && Math.hypot(p.x - this.viceData.safeHouseSafePos.x, p.z - this.viceData.safeHouseSafePos.z) < 3.4) {
         this.activeModal = 'safehouse_safe';
         if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
         this.emitHud();
         return;
       }
 
-      // 0e. Safe House Bed Quick Sleep
-      if (Math.hypot(p.x - this.viceData.safeHouseBedPos.x, p.z - this.viceData.safeHouseBedPos.z) < 3.2) {
-        this.sleepAtSafeHouseBed();
+      // 0e. Safe House Bed Sleep Cutscene (upstairs)
+      if (Math.abs(p.y - this.viceData.safeHouseBedPos.y) < 2.2 && Math.hypot(p.x - this.viceData.safeHouseBedPos.x, p.z - this.viceData.safeHouseBedPos.z) < 3.2) {
+        this.startHomeSleepCutscene();
+        return;
+      }
+
+      // 0e2. Safe House Kitchen Stove -> Cook & Auto-Walk to Dining Room & Eat! (downstairs)
+      if (Math.abs(p.y - this.viceData.safeHouseCookPos.y) < 2.2 && Math.hypot(p.x - this.viceData.safeHouseCookPos.x, p.z - this.viceData.safeHouseCookPos.z) < 3.2) {
+        this.startCookAndDineSequence();
+        return;
+      }
+
+      // 0e3. Safe House Rain Shower (upstairs bathroom)
+      if (Math.abs(p.y - this.viceData.safeHouseShowerPos.y) < 2.2 && Math.hypot(p.x - this.viceData.safeHouseShowerPos.x, p.z - this.viceData.safeHouseShowerPos.z) < 2.8) {
+        this.startShowerCutscene();
         return;
       }
 
@@ -2455,6 +3951,60 @@ export class BattleRoyaleEngine {
         return;
       }
 
+      // 0h2. Five-Star Hotel Reception Desk
+      if (Math.abs(p.y - this.viceData.hotelReceptionPos.y) < 2.2 && Math.hypot(p.x - this.viceData.hotelReceptionPos.x, p.z - this.viceData.hotelReceptionPos.z) < 4.2) {
+        this.activeModal = 'hotel_reception';
+        if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
+        this.emitHud();
+        return;
+      }
+
+      // 0h3. Five-Star Hotel Elevator (Floors 1..5)
+      if (this.getCurrentHotelFloor(p.x, p.y, p.z) !== null && Math.hypot(p.x - this.viceData.hotelElevatorPos.x, p.z - this.viceData.hotelElevatorPos.z) < 3.1) {
+        this.activeModal = 'hotel_elevator';
+        if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock();
+        this.emitHud();
+        return;
+      }
+
+      // 0h4. Booked Hotel Suite Quick Interactables (TV, Shower, Bed)
+      if (this.bookedHotelRoom) {
+        const suite = this.viceData.hotelSuites.find((s) => s.roomNo === this.bookedHotelRoom);
+        if (suite && Math.abs(p.y - suite.floorY) < 2.2) {
+          if (Math.hypot(p.x - suite.tvPos.x, p.z - suite.tvPos.z) < 2.6) {
+            const on = !(this.hotelTvOnMap[suite.roomNo] ?? true);
+            this.hotelTvOnMap[suite.roomNo] = on;
+            const mat = suite.tvMesh.material as THREE.MeshStandardMaterial;
+            mat.emissiveIntensity = on ? 0.65 : 0.04;
+            this.audio.playReloadClick();
+            this.showNote(on ? `রুম ${suite.roomNo} স্মার্ট টিভি চালু হয়েছে` : `রুম ${suite.roomNo} স্মার্ট টিভি বন্ধ হয়েছে`);
+            this.emitHud();
+            return;
+          }
+          if (Math.hypot(p.x - suite.showerPos.x, p.z - suite.showerPos.z) < 2.4) {
+            this.hotelShowerActiveSuite = suite.roomNo;
+            this.hotelShowerTimer = 0;
+            suite.showerFx.activeGlow.visible = true;
+            suite.showerFx.drops.forEach((d) => (d.visible = true));
+            this.audio.playHealComplete();
+            this.showNote(`রুম ${suite.roomNo} শাওয়ার চালু হয়েছে — সতেজ হচ্ছেন!`);
+            this.emitHud();
+            return;
+          }
+          if (Math.hypot(p.x - suite.bedPos.x, p.z - suite.bedPos.z) < 2.8) {
+            p.hp = Math.min(p.maxHp, p.hp + 30);
+            this.energyPct = 100;
+            this.frustrationPct = Math.max(0, this.frustrationPct - 35);
+            this.immunityPct = Math.min(100, this.immunityPct + 12);
+            this.audio.playHealComplete();
+            this.showNote(`রুম ${suite.roomNo}-এর আরামদায়ক বিছানায় বিশ্রাম নিলেন (+৩০ HP ও ১০০% এনার্জি)!`);
+            this.persistViceSave();
+            this.emitHud();
+            return;
+          }
+        }
+      }
+
       // 0i. Second Deposit Bank (quick deposit)
       if (this.carriedCash > 0) {
         for (const dp of this.viceData.depositPoints) {
@@ -2479,10 +4029,27 @@ export class BattleRoyaleEngine {
       if (nearCitizen && nearCitizen.gender === 'male') {
         const gain = 180 + Math.floor(Math.random() * 290);
         this.addPocketCash(gain, `${nearCitizen.name}-এর পকেট থেকে`);
-        if (Math.random() < 0.45) {
-          nearCitizen.hostile = true;
-          nearCitizen.alerted = true;
-          this.showNote(`${nearCitizen.name} টের পেয়ে গেছে! সে তেড়ে আসছে!`);
+        const caughtByVictim = Math.random() < 0.55;
+        let chaser: AmbientNpc | null = caughtByVictim ? nearCitizen : null;
+        if (!chaser) {
+          const witness = this.ambientNpcs.find(
+            (w) =>
+              w.alive &&
+              w.id !== nearCitizen!.id &&
+              (w.role === 'citizen' || w.role === 'vendor') &&
+              w.gender === 'male' &&
+              Math.hypot(w.x - nearCitizen!.x, w.z - nearCitizen!.z) < 9.5,
+          );
+          if (witness && Math.random() < 0.5) chaser = witness;
+        }
+        if (chaser) {
+          chaser.hostile = true;
+          chaser.alerted = true;
+          chaser.chaseTimer = 180;
+          chaser.doorBangCooldown = 1.5;
+          this.pickpocketChaseSec = 180;
+          this.pickpocketChaserName = chaser.name;
+          this.showNote(`${chaser.name} পকেট মারা দেখে ফেলেছে! ৩ মিনিট ধরে ধাওয়া করবে — বাড়ি/হোটেলের দরজা বন্ধ করুন!`);
         }
         this.frustrationPct = Math.min(100, this.frustrationPct + 6);
         this.emitHud();
@@ -2547,9 +4114,27 @@ export class BattleRoyaleEngine {
     // 3. Open / Close Hinged Building Door
     const door = this.findNearestDoor(p.x, p.y, p.z, 3.8);
     if (door) {
+      if (door.id >= 9100 && door.id <= 9199 && this.viceData) {
+        const suite = this.viceData.hotelSuites.find((s) => s.doorId === door.id);
+        if (suite && this.bookedHotelRoom !== suite.roomNo) {
+          this.showNote(`রুম ${suite.roomNo} তালাবদ্ধ — আগে নিচে রিসেপশন থেকে রুমটি বুক করুন!`);
+          this.audio.playReloadClick();
+          return;
+        }
+      }
       door.open = !door.open;
-      if (door.open) this.openDoorObsSet.add(door.obstacleIndex);
-      else this.openDoorObsSet.delete(door.obstacleIndex);
+      if (door.open) {
+        this.openDoorObsSet.add(door.obstacleIndex);
+        if (this.invitedNpc && (this.companionInvite.phase === 'knocking' || this.companionInvite.phase === 'knocking_old')) {
+          const dest = this.getCompanionDestinationCoords(this.companionInvite.targetKind, this.companionInvite.targetSuiteNo);
+          if (dest && dest.doorId === door.id) {
+            this.letInvitedCompanionInside();
+            return;
+          }
+        }
+      } else {
+        this.openDoorObsSet.delete(door.obstacleIndex);
+      }
       this.audio.playReloadClick();
       this.showNote(door.open ? 'দরজা খোলা হয়েছে' : 'দরজা বন্ধ করা হয়েছে');
       this.emitHud();
@@ -2678,8 +4263,96 @@ export class BattleRoyaleEngine {
     return this.combatants.find((c) => c.isPlayer);
   }
 
-  private isInsideBuilding(x: number, z: number): boolean {
-    return this.interiors.some((b) => x > b.minX && x < b.maxX && z > b.minZ && z < b.maxZ);
+  private isInsideBuilding(x: number, z: number, y?: number): boolean {
+    return this.interiors.some(
+      (b) => x > b.minX && x < b.maxX && z > b.minZ && z < b.maxZ && (y === undefined || y < b.roofY - 0.35),
+    );
+  }
+
+  private getPlayerSurface(p: Combatant): FootstepSurface {
+    if (isPointInWater(p.x, p.z, this.mapConfig) && p.y <= this.mapConfig.waterY + 0.55) {
+      return 'water';
+    }
+    if (this.isInsideBuilding(p.x, p.z, p.y)) {
+      return 'indoor';
+    }
+    if (this.mapConfig.id === 'vice_city') {
+      const onRoad =
+        Math.abs(p.x + 12) < 7.2 ||
+        Math.abs(p.x - 92) < 6.5 ||
+        (Math.abs(p.x + 124) < 6.0 && p.z > 48 && p.z < 218) ||
+        Math.abs(p.z - 44) < 6.6 ||
+        Math.abs(p.z - 122) < 6.4 ||
+        Math.abs(p.z + 114) < 6.0 ||
+        p.y > groundHeightAt(p.x, p.z, this.mapConfig) + 0.65;
+      if (onRoad) return 'road';
+    }
+    return 'grass';
+  }
+
+  public triggerVehicleHorn(): void {
+    const p = this.getPlayer();
+    if (!p || !p.alive || p.inVehicleId === null) return;
+    const v = this.vehicles.find((vh) => vh.id === p.inVehicleId);
+    if (!v || v.hp <= 0 || v.kind === 'boat' || v.kind === 'helicopter' || v.kind === 'plane') return;
+    this.audio.unlock();
+    this.audio.playCarHorn(v.kind, 0);
+  }
+
+  private getPlayerShelterState(player: Combatant): {
+    locked: boolean;
+    building: 'house' | 'hotel' | null;
+    openDoorPos?: { x: number; z: number };
+    frontWaitPos?: { x: number; z: number };
+    backWaitPos?: { x: number; z: number };
+  } {
+    if (!this.viceData) return { locked: false, building: null };
+    const sh = this.viceData.safeHousePos;
+    const shX = -68;
+    const shZ = 80;
+    // Duplex Villa (22x16 around -68, 80)
+    if (Math.abs(player.x - shX) < 11.2 && Math.abs(player.z - shZ) < 8.2 && player.y < sh.y + 8.6) {
+      const shDoor = this.doors.find((d) => d.id === this.viceData?.safeHouseDoorId);
+      const shBackDoor = this.doors.find((d) => d.id === this.viceData?.safeHouseBackDoorId);
+      const frontOpen = Boolean(shDoor?.open);
+      const backOpen = Boolean(shBackDoor?.open);
+      if (!frontOpen && !backOpen) {
+        return {
+          locked: true,
+          building: 'house',
+          frontWaitPos: { x: shX, z: shZ + 10.6 },
+          backWaitPos: { x: this.viceData.safeHouseBackDoorPos.x, z: this.viceData.safeHouseBackDoorPos.z - 0.4 },
+        };
+      }
+      return {
+        locked: false,
+        building: 'house',
+        openDoorPos: frontOpen
+          ? { x: shX, z: shZ + 7.2 }
+          : { x: this.viceData.safeHouseBackDoorPos.x, z: shZ - 7.0 },
+      };
+    }
+    // Booked 5-Star Hotel Suite
+    if (this.bookedHotelRoom) {
+      const suite = this.viceData.hotelSuites.find((s) => s.roomNo === this.bookedHotelRoom);
+      if (
+        suite &&
+        Math.abs(player.x - suite.centerX) < 5.0 &&
+        Math.abs(player.z - suite.centerZ) < 4.6 &&
+        Math.abs(player.y - suite.floorY) < 2.2
+      ) {
+        const sDoor = this.doors.find((d) => d.id === suite.doorId);
+        if (sDoor && !sDoor.open) {
+          const hc = this.viceData.hotelCenter;
+          return {
+            locked: true,
+            building: 'hotel',
+            frontWaitPos: { x: hc.x, z: hc.z + 13.8 },
+          };
+        }
+      }
+    }
+    return { locked: false, building: null };
   }
 
   private showNote(text: string): void {
@@ -2761,6 +4434,284 @@ export class BattleRoyaleEngine {
       }
     }
     return { x: rx, z: rz };
+  }
+
+  private getVehicleRadius(kind: VehicleKind): number {
+    if (kind === 'plane') return 3.6;
+    if (kind === 'helicopter') return 2.9;
+    if (kind === 'ambulance') return 2.55;
+    if (kind === 'boat') return 2.55;
+    return 2.18;
+  }
+
+  private getVehicleMass(kind: VehicleKind): number {
+    if (kind === 'plane') return 2.8;
+    if (kind === 'helicopter') return 2.2;
+    if (kind === 'boat') return 1.85;
+    if (kind === 'ambulance') return 1.75;
+    if (kind === 'police_car') return 1.18;
+    if (kind === 'sport') return 0.94;
+    return 1.05;
+  }
+
+  private getAircraftLandingY(x: number, z: number, currentY: number): number {
+    let best = Math.max(this.mapConfig.waterY + 0.2, getSurfaceHeightAt(x, z, currentY, this.mapConfig));
+    for (let i = 0; i < this.obstacles.length; i++) {
+      if (this.openDoorObsSet.has(i)) continue;
+      const ob = this.obstacles[i];
+      if (ob.topY < 2.2) continue;
+      if (x >= ob.minX - 0.6 && x <= ob.maxX + 0.6 && z >= ob.minZ - 0.6 && z <= ob.maxZ + 0.6) {
+        if (currentY + 1.5 >= ob.topY && ob.topY > best) {
+          best = ob.topY;
+        }
+      }
+    }
+    return best;
+  }
+
+  private setVehicleBrakeLights(v: Vehicle, braking: boolean): void {
+    const lights = v.rig.brakeLights;
+    if (!lights || lights.length === 0) return;
+    const hex = braking ? 0xff2222 : 0x5c0c0c;
+    for (const m of lights) {
+      const mat = m.material as THREE.MeshBasicMaterial;
+      if (mat.color.getHex() !== hex) mat.color.setHex(hex);
+    }
+  }
+
+  private flashEmergencySiren(v: Vehicle): void {
+    const siren = v.rig.group.getObjectByName('sirenBar');
+    if (!siren) return;
+    const flash = Math.sin(performance.now() * 0.015 + v.id * 1.3) > 0;
+    const rLamp = siren.children[0] as THREE.Mesh | undefined;
+    const bLamp = siren.children[1] as THREE.Mesh | undefined;
+    if (rLamp) (rLamp.material as THREE.MeshBasicMaterial).color.setHex(flash ? 0xff2222 : 0x450a0a);
+    if (bLamp) (bLamp.material as THREE.MeshBasicMaterial).color.setHex(flash ? 0x172554 : 0x3b82f6);
+  }
+
+  private spawnCrashSmoke(x: number, y: number, z: number, count = 2): void {
+    if (this.sparks.length > 90) return;
+    for (let i = 0; i < count; i++) {
+      const m = new THREE.Mesh(this.smokeGeo, this.smokeMat);
+      m.position.set(x + (Math.random() - 0.5) * 0.9, y, z + (Math.random() - 0.5) * 0.9);
+      const sc = 0.7 + Math.random() * 0.7;
+      m.scale.setScalar(sc);
+      this.scene.add(m);
+      this.sparks.push({
+        mesh: m,
+        vx: (Math.random() - 0.5) * 1.4,
+        vy: 1.8 + Math.random() * 1.6,
+        vz: (Math.random() - 0.5) * 1.4,
+        life: 0.7 + Math.random() * 0.45,
+      });
+    }
+  }
+
+  private resolveVehicleCollisions(mover: Vehicle, player: Combatant, applyPlayerEffects: boolean): void {
+    const rA = this.getVehicleRadius(mover.kind);
+    const mA = this.getVehicleMass(mover.kind);
+    const fxA = -Math.sin(mover.yaw);
+    const fzA = -Math.cos(mover.yaw);
+    const vxA = fxA * mover.speed + (mover.knockVx ?? 0);
+    const vzA = fzA * mover.speed + (mover.knockVz ?? 0);
+
+    for (const other of this.vehicles) {
+      if (other.id === mover.id) continue;
+      // Separate airborne craft cleanly from ground traffic below them
+      if (Math.abs(mover.y - other.y) > 3.2) continue;
+
+      const rB = this.getVehicleRadius(other.kind);
+      const minDist = rA + rB;
+      const dx = mover.x - other.x;
+      const dz = mover.z - other.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq >= minDist * minDist) continue;
+
+      const dist = Math.sqrt(distSq);
+      let nx = 1;
+      let nz = 0;
+      if (dist > 0.001) {
+        nx = dx / dist;
+        nz = dz / dist;
+      } else {
+        nx = fxA;
+        nz = fzA;
+      }
+      const pen = minDist - dist;
+      const mB = this.getVehicleMass(other.kind);
+      const invSum = 1 / (mA + mB);
+      const shareA = mB * invSum;
+      const shareB = mA * invSum;
+
+      // Mass-weighted positional separation clamped out of buildings
+      const sepA = this.pushOutOfObstacles(mover.x + nx * pen * shareA, mover.z + nz * pen * shareA, rA * 0.85, mover.y);
+      mover.x = sepA.x;
+      mover.z = sepA.z;
+      const sepB = this.pushOutOfObstacles(other.x - nx * pen * shareB, other.z - nz * pen * shareB, rB * 0.85, other.y);
+      other.x = sepB.x;
+      other.z = sepB.z;
+      other.y =
+        other.kind === 'helicopter' || other.kind === 'plane'
+          ? Math.max(other.y, this.getAircraftLandingY(other.x, other.z, other.y))
+          : Math.max(this.mapConfig.waterY - 0.35, getSurfaceHeightAt(other.x, other.z, other.y, this.mapConfig));
+      other.rig.group.position.set(other.x, other.y, other.z);
+
+      const fxB = -Math.sin(other.yaw);
+      const fzB = -Math.cos(other.yaw);
+      const vxB = fxB * other.speed + (other.knockVx ?? 0);
+      const vzB = fzB * other.speed + (other.knockVz ?? 0);
+
+      // Relative velocity along contact normal (negative means closing in)
+      const relN = (vxA - vxB) * nx + (vzA - vzB) * nz;
+      if (relN < 0) {
+        const impact = -relN;
+        const restitution = 0.28;
+        const impulse = (-(1 + restitution) * relN) / (1 / mA + 1 / mB);
+
+        const dvAx = (impulse / mA) * nx;
+        const dvAz = (impulse / mA) * nz;
+        const dvBx = -(impulse / mB) * nx;
+        const dvBz = -(impulse / mB) * nz;
+
+        // Transfer forward component directly to speed, sideways to skid/knock velocity
+        mover.speed = THREE.MathUtils.clamp(mover.speed + (dvAx * fxA + dvAz * fzA) * 0.72, -16, 46);
+        mover.knockVx = THREE.MathUtils.clamp((mover.knockVx ?? 0) + dvAx * 0.45, -14, 14);
+        mover.knockVz = THREE.MathUtils.clamp((mover.knockVz ?? 0) + dvAz * 0.45, -14, 14);
+
+        other.speed = THREE.MathUtils.clamp(other.speed + (dvBx * fxB + dvBz * fzB) * 0.55, -14, 34);
+        other.knockVx = THREE.MathUtils.clamp((other.knockVx ?? 0) + dvBx * 0.85, -16, 16);
+        other.knockVz = THREE.MathUtils.clamp((other.knockVz ?? 0) + dvBz * 0.85, -16, 16);
+        if (other.aiTraffic && impact > 2.5) {
+          other.jamTimer = Math.max(other.jamTimer ?? 0, 1.4);
+        }
+
+        if (impact > 4.2) {
+          const cx = other.x + nx * rB;
+          const cz = other.z + nz * rB;
+          this.spawnSparks(cx, mover.y + 1.0, cz, Math.min(10, Math.round(impact * 0.8)));
+          if (impact > 8.5) this.spawnCrashSmoke(cx, mover.y + 1.1, cz, 2);
+
+          const dmgA = Math.min(28, Math.round((impact - 3.5) * 1.15 * shareA * 2));
+          const dmgB = Math.min(32, Math.round((impact - 3.5) * 1.25 * shareB * 2));
+          mover.hp = Math.max(0, mover.hp - dmgA);
+          other.hp = Math.max(0, other.hp - dmgB);
+
+          if (applyPlayerEffects && impact > 6.0) {
+            const pDmg = Math.min(26, Math.round((impact - 4.5) * 0.95));
+            if (pDmg > 0) {
+              player.hp = Math.max(0, player.hp - pDmg);
+              this.injuryPct = Math.min(100, this.injuryPct + Math.round(pDmg * 0.55));
+              this.timeSinceDamage = 0;
+              this.damageVignette = Math.min(1, this.damageVignette + Math.min(0.65, impact * 0.045));
+              this.audio.playDamageTaken();
+              this.showNote(`গাড়িতে ধাক্কা! -${pDmg} HP`);
+              if (player.hp <= 0) {
+                this.eliminate(player, null, 'গাড়ি দুর্ঘটনা', false);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private resolveVehicleVsPeople(v: Vehicle, player: Combatant): void {
+    const spd = Math.abs(v.speed);
+    if (spd < 4.5) return;
+    const hitR = this.getVehicleRadius(v.kind) + 0.55;
+    const fx = -Math.sin(v.yaw);
+    const fz = -Math.cos(v.yaw);
+
+    // Light bump against standing ambient NPCs
+    for (const npc of this.ambientNpcs) {
+      if (!npc.alive || Math.abs(npc.y - v.y) > 2.2) continue;
+      const dx = npc.x - v.x;
+      const dz = npc.z - v.z;
+      const d = Math.hypot(dx, dz);
+      if (d < hitR) {
+        const nx = d > 0.01 ? dx / d : fx;
+        const nz = d > 0.01 ? dz / d : fz;
+        const impulse = 4.6 + spd * 0.55;
+        npc.knockVx = (npc.knockVx ?? 0) + nx * impulse;
+        npc.knockVz = (npc.knockVz ?? 0) + nz * impulse;
+        npc.staggerTimer = 0.48;
+        npc.staggerPitch = 0.36;
+        const safe = this.pushOutOfObstacles(npc.x + nx * 0.85, npc.z + nz * 0.85, 0.55, npc.y);
+        npc.x = safe.x;
+        npc.z = safe.z;
+        npc.rig.group.position.set(npc.x, npc.y, npc.z);
+        if (spd > 7.5) {
+          npc.hp -= Math.min(45, spd * 2.1);
+          npc.alerted = true;
+          this.spawnSparks(npc.x, npc.y + 1.0, npc.z, 4);
+          if (npc.hp <= 0) {
+            npc.alive = false;
+            npc.rig.group.rotation.x = Math.PI * 0.48;
+            npc.rig.group.position.y = npc.y + 0.25;
+            if (v.driverId === player.id && this.mapConfig.id === 'vice_city') {
+              this.wantedStars = Math.min(4, Math.max(this.wantedStars, 1));
+              this.wantedCooldownPct = 100;
+              this.showNote('গাড়ি চাপা দুর্ঘটনা! পুলিশ সতর্ক হয়েছে।');
+            }
+          }
+        }
+      }
+    }
+
+    // Knockback against enemy combatants in BR/TDM mode
+    for (const c of this.combatants) {
+      if (!c.alive || c.id === v.driverId || c.inVehicleId !== null || Math.abs(c.y - v.y) > 2.2) continue;
+      const dx = c.x - v.x;
+      const dz = c.z - v.z;
+      const d = Math.hypot(dx, dz);
+      if (d < hitR) {
+        const nx = d > 0.01 ? dx / d : fx;
+        const nz = d > 0.01 ? dz / d : fz;
+        const impulse = 5.2 + spd * 0.58;
+        c.knockVx = (c.knockVx ?? 0) + nx * impulse;
+        c.knockVz = (c.knockVz ?? 0) + nz * impulse;
+        c.staggerPitch = 0.34;
+        c.staggerRoll = (Math.random() - 0.5) * 0.32;
+        const safe = this.pushOutOfObstacles(c.x + nx * 1.1, c.z + nz * 1.1, 0.7, c.y);
+        c.x = safe.x;
+        c.z = safe.z;
+        if (spd > 8.5) {
+          const hitDmg = Math.min(52, Math.round(spd * 2.2));
+          c.hp = Math.max(0, c.hp - hitDmg);
+          if (c.isPlayer) {
+            this.damageVignette = Math.min(1, this.damageVignette + 0.55);
+            this.recoilPitchOffset += 0.05;
+            this.audio.playDamageTaken();
+            this.showNote(`গাড়ির ধাক্কা! -${hitDmg} HP`);
+          }
+          if (c.hp <= 0) {
+            const drv = this.combatants.find((x) => x.id === v.driverId) ?? null;
+            this.eliminate(c, drv, 'গাড়ি দুর্ঘটনা', false);
+          }
+        }
+      }
+    }
+  }
+
+  private stepVehicleKnockback(v: Vehicle, dt: number): void {
+    const kvx = v.knockVx ?? 0;
+    const kvz = v.knockVz ?? 0;
+    if (Math.abs(kvx) < 0.04 && Math.abs(kvz) < 0.04) {
+      v.knockVx = 0;
+      v.knockVz = 0;
+      return;
+    }
+    const r = this.getVehicleRadius(v.kind) * 0.85;
+    const next = this.pushOutOfObstacles(v.x + kvx * dt, v.z + kvz * dt, r, v.y);
+    v.x = next.x;
+    v.z = next.z;
+    v.y =
+      v.kind === 'helicopter' || v.kind === 'plane'
+        ? Math.max(v.y, this.getAircraftLandingY(v.x, v.z, v.y))
+        : Math.max(this.mapConfig.waterY - 0.35, getSurfaceHeightAt(v.x, v.z, v.y, this.mapConfig));
+    v.knockVx = THREE.MathUtils.damp(kvx, 0, 5.2, dt);
+    v.knockVz = THREE.MathUtils.damp(kvz, 0, 5.2, dt);
+    v.rig.group.position.set(v.x, v.y, v.z);
   }
 
   private fireWeapon(shooter: Combatant, aimDirX: number, aimDirY: number, aimDirZ: number): void {
@@ -2854,6 +4805,21 @@ export class BattleRoyaleEngine {
       }
     }
 
+    if (shooter.isPlayer && this.mapConfig.id === 'vice_city') {
+      // Alert nearby citizens within 38m so they panic and sprint away from gunshots!
+      for (const npc of this.ambientNpcs) {
+        if (!npc.alive || npc.role !== 'citizen') continue;
+        const d = Math.hypot(npc.x - shooter.x, npc.z - shooter.z);
+        if (d < 38) {
+          npc.alerted = true;
+          npc.waitTimer = 0;
+          const awayX = d > 0.1 ? (npc.x - shooter.x) / d : 1;
+          const awayZ = d > 0.1 ? (npc.z - shooter.z) / d : 0;
+          npc.goalX = npc.x + awayX * 34 + (Math.random() - 0.5) * 10;
+          npc.goalZ = npc.z + awayZ * 34 + (Math.random() - 0.5) * 10;
+        }
+      }
+    }
     if (shooter.mag[shooter.weaponId] === 0 && shooter.reserve[shooter.weaponId] > 0) {
       this.startReload(shooter);
     }
@@ -2874,7 +4840,14 @@ export class BattleRoyaleEngine {
     }
   }
 
-  private applyDamage(victim: Combatant, attacker: Combatant | null, weaponId: WeaponId, isHeadshot: boolean): void {
+  private applyDamage(
+    victim: Combatant,
+    attacker: Combatant | null,
+    weaponId: WeaponId,
+    isHeadshot: boolean,
+    shotDirX = 0,
+    shotDirZ = 0,
+  ): void {
     if (!victim.alive) return;
     const def = WEAPONS[weaponId];
     const raw = def.damage * (isHeadshot ? def.headshotMult : 1.0);
@@ -2895,6 +4868,20 @@ export class BattleRoyaleEngine {
     const finalDmg = Math.max(3, raw - absorbed);
     victim.hp = Math.max(0, victim.hp - finalDmg);
 
+    // Directional knockback & hit flinch
+    let kx = shotDirX;
+    let kz = shotDirZ;
+    if (kx === 0 && kz === 0 && attacker) {
+      const d = Math.hypot(victim.x - attacker.x, victim.z - attacker.z) || 1;
+      kx = (victim.x - attacker.x) / d;
+      kz = (victim.z - attacker.z) / d;
+    }
+    const kickScale = weaponId === 'm870' ? 6.5 : weaponId === 'm24' ? 5.8 : 3.2;
+    victim.knockVx = (victim.knockVx ?? 0) + kx * kickScale;
+    victim.knockVz = (victim.knockVz ?? 0) + kz * kickScale;
+    victim.staggerPitch = isHeadshot ? -0.35 : -0.22;
+    victim.staggerRoll = (Math.random() - 0.5) * 0.26;
+
     if (Math.random() < def.bleedChance && victim.hp > 0) {
       victim.isBleeding = true;
       victim.bleedRate = Math.min(5.5, victim.bleedRate + 1.8);
@@ -2910,6 +4897,8 @@ export class BattleRoyaleEngine {
       this.timeSinceDamage = 0;
       this.damageBlocked += Math.round(absorbed);
       this.damageVignette = Math.min(1, this.damageVignette + 0.65);
+      this.recoilPitchOffset += isHeadshot ? 0.055 : 0.032;
+      this.recoilYawOffset += (Math.random() - 0.5) * 0.04;
       if (this.mapConfig.id === 'vice_city' && !this.isMultiplayer) {
         this.injuryPct = Math.min(85, this.injuryPct + finalDmg * 0.48);
         this.frustrationPct = Math.min(100, this.frustrationPct + 5);
@@ -3369,19 +5358,88 @@ export class BattleRoyaleEngine {
       }
     }
 
+    if (this.suiteGatherActive && this.suiteGatherPartner && this.viceData) {
+      this.suiteGatherTimer += dt;
+      const st = this.suiteGatherTimer;
+      const venue = this.getSuiteGatherVenue();
+      const pCut = this.getPlayer();
+      const part = this.suiteGatherPartner;
+
+      if (venue && this.suiteGatherStage === 'sofa_chat' && pCut) {
+        pCut.rig.headGroup.rotation.y = -0.22 + Math.sin(st * 1.4) * 0.08;
+        pCut.rig.leftArm.rotation.x = 0.35 + Math.sin(st * 2.1) * 0.14;
+        part.rig.headGroup.rotation.y = 0.22 + Math.cos(st * 1.5) * 0.08;
+        part.rig.rightArm.rotation.x = 0.3 + Math.cos(st * 2.3) * 0.14;
+      } else if (venue && (this.suiteGatherStage === 'player_shower' || this.suiteGatherStage === 'partner_shower')) {
+        if (venue.showerFx) {
+          venue.showerFx.drops.forEach((d, idx) => {
+            const cycle = (st * 2.8 + idx * 0.13) % 1;
+            d.position.y = venue.showerStand.y + 2.2 - cycle * 1.95;
+          });
+        }
+        if (this.suiteShowerRig) {
+          this.suiteShowerRig.leftArm.rotation.x = -0.42 + Math.sin(st * 4.2) * 0.18;
+          this.suiteShowerRig.rightArm.rotation.x = -0.42 + Math.cos(st * 4.2) * 0.18;
+        }
+      } else if (venue && this.suiteGatherStage === 'bed_lean' && pCut) {
+        pCut.rig.headGroup.rotation.y = -0.28 + Math.sin(st * 1.2) * 0.08;
+        part.rig.headGroup.rotation.y = 0.28 + Math.cos(st * 1.3) * 0.08;
+      }
+
+      if (this.suiteGatherDuration > 0 && st >= this.suiteGatherDuration) {
+        this.advanceSuiteGatherStage();
+      }
+    }
+
     const player = this.getPlayer();
     if (this.maternityActive && this.maternityRig) {
       this.maternityTimer += dt;
       updateMaternityHospitalCutscene(this.maternityRig, this.maternityTimer);
       if (this.maternityTimer >= 15.0) this.exitMaternityCutscene(false);
     }
-    if (player && player.alive && !this.storyActive && !this.maternityActive && !this.activeModal && !this.phoneOpen) {
+    if (player && this.homeActivity) {
+      this.updateHomeActivity(player, dt);
+    }
+    if (player && player.alive && !this.storyActive && !this.suiteGatherActive && !this.maternityActive && !this.homeActivity && !this.activeModal && !this.phoneOpen) {
       this.updatePlayer(player, dt);
+      // Gentle immunity-assisted recovery when healthy & rested
+      if (this.mapConfig.id === 'vice_city' && !this.isMultiplayer && this.immunityPct >= 60 && this.injuryPct > 0 && this.timeSinceDamage > 12) {
+        this.injuryPct = Math.max(0, this.injuryPct - dt * 0.25);
+      }
     }
 
-    // Vice City Living Traffic, Citizen AI, Police Pursuit, Ambulance AI, Auto-Save & Swimming Oxygen
+    // Vice City Living Traffic, Citizen AI, Day/Night Weather, Hotel Elevator/Shower FX, Auto-Save
     if (this.mapConfig.id === 'vice_city' && !this.isMultiplayer && player && player.alive) {
+      this.updateDayNightAndWeather(player, dt);
       this.updateViceCitySimulation(player, dt);
+      if (this.viceData) {
+        const targetCarY = this.viceData.hotelFloorYs[Math.max(0, this.hotelElevatorFloor - 1)] ?? this.viceData.hotelFloorYs[0];
+        this.viceData.hotelElevatorCar.position.y = THREE.MathUtils.damp(
+          this.viceData.hotelElevatorCar.position.y,
+          targetCarY,
+          5.5,
+          dt,
+        );
+        if (this.hotelShowerActiveSuite) {
+          this.hotelShowerTimer += dt;
+          const shSuite = this.viceData.hotelSuites.find((s) => s.roomNo === this.hotelShowerActiveSuite);
+          if (shSuite) {
+            const relBase = shSuite.floorY - this.viceData.hotelCenter.y + 0.18;
+            shSuite.showerFx.drops.forEach((d, idx) => {
+              const cycle = (this.hotelShowerTimer * 2.8 + idx * 0.15) % 1;
+              d.position.y = relBase + 2.15 - cycle * 1.85;
+            });
+            if (this.hotelShowerTimer >= 4.5) {
+              shSuite.showerFx.activeGlow.visible = false;
+              shSuite.showerFx.drops.forEach((d) => (d.visible = false));
+              this.energyPct = Math.min(100, this.energyPct + 25);
+              this.immunityPct = Math.min(100, this.immunityPct + 12);
+              this.hotelShowerActiveSuite = null;
+              this.showNote('হোটেল স্যুইটে শাওয়ার সম্পন্ন — এনার্জি ও সতেজতা বেড়েছে!');
+            }
+          }
+        }
+      }
       this.viceSaveTimer += dt;
       if (this.viceSaveTimer >= 5.0) {
         this.viceSaveTimer = 0;
@@ -3396,6 +5454,12 @@ export class BattleRoyaleEngine {
 
     for (const c of this.combatants) {
       if (!c.alive) continue;
+      if (
+        c.isPlayer &&
+        (this.storyActive || this.suiteGatherActive || this.maternityActive || Boolean(this.homeActivity))
+      ) {
+        continue;
+      }
       c.fireCooldown = Math.max(0, c.fireCooldown - dt);
 
       if (c.reloadTimer > 0) {
@@ -3464,29 +5528,50 @@ export class BattleRoyaleEngine {
         }
       }
 
+      if (c.inVehicleId === null && (Math.abs(c.knockVx ?? 0) > 0.08 || Math.abs(c.knockVz ?? 0) > 0.08)) {
+        const kp = this.pushOutOfObstacles(c.x + (c.knockVx ?? 0) * dt, c.z + (c.knockVz ?? 0) * dt, 0.68, c.y);
+        c.x = kp.x;
+        c.z = kp.z;
+        c.knockVx = THREE.MathUtils.damp(c.knockVx ?? 0, 0, 7.5, dt);
+        c.knockVz = THREE.MathUtils.damp(c.knockVz ?? 0, 0, 7.5, dt);
+      }
+      c.staggerPitch = THREE.MathUtils.damp(c.staggerPitch ?? 0, 0, 9.5, dt);
+      c.staggerRoll = THREE.MathUtils.damp(c.staggerRoll ?? 0, 0, 9.5, dt);
+
       const spd = Math.hypot(c.vx, c.vz);
+      const isEmptyHand = c.isPlayer && this.mapConfig.id === 'vice_city' && !this.isMultiplayer && this.weaponHolstered;
       if (spd > 0.4 && c.inVehicleId === null) {
         c.walkCycle += dt * spd * 1.4;
-        const swing = Math.sin(c.walkCycle) * 0.55;
+        const strideAmp = spd > 8.2 ? 0.68 : 0.52;
+        const swing = Math.sin(c.walkCycle) * strideAmp;
         c.rig.leftLeg.rotation.x = swing;
         c.rig.rightLeg.rotation.x = -swing;
-        const isEmptyHand = c.isPlayer && this.mapConfig.id === 'vice_city' && !this.isMultiplayer && this.weaponHolstered;
         if (isEmptyHand) {
           c.rig.leftArm.rotation.x = -swing * 0.72;
           c.rig.rightArm.rotation.x = swing * 0.72;
         }
-        // Physics-driven hip bob & slight forward lean
-        c.rig.group.rotation.x = THREE.MathUtils.damp(c.rig.group.rotation.x, Math.min(0.09, spd * 0.011), 10, dt);
-        c.rig.headGroup.rotation.x = -c.rig.group.rotation.x * 0.65;
+        // Natural forward lean + lateral strafe tilt + bullet stagger blend
+        const rightX = Math.cos(c.yaw);
+        const rightZ = -Math.sin(c.yaw);
+        const strafeVel = c.vx * rightX + c.vz * rightZ;
+        const leanFwd = Math.min(0.11, spd * 0.0115);
+        const strafeRoll = THREE.MathUtils.clamp(-strafeVel * 0.011, -0.075, 0.075);
+        c.rig.group.rotation.x = THREE.MathUtils.damp(c.rig.group.rotation.x, leanFwd + (c.staggerPitch ?? 0), 10, dt);
+        c.rig.group.rotation.z = THREE.MathUtils.damp(c.rig.group.rotation.z, strafeRoll + (c.staggerRoll ?? 0), 10, dt);
+        c.rig.headGroup.rotation.x = -leanFwd * 0.65;
+        c.rig.headGroup.rotation.y = THREE.MathUtils.damp(c.rig.headGroup.rotation.y, 0, 8, dt);
       } else {
         c.rig.leftLeg.rotation.x = THREE.MathUtils.damp(c.rig.leftLeg.rotation.x, 0, 10, dt);
         c.rig.rightLeg.rotation.x = THREE.MathUtils.damp(c.rig.rightLeg.rotation.x, 0, 10, dt);
-        if (c.isPlayer && this.mapConfig.id === 'vice_city' && !this.isMultiplayer && this.weaponHolstered) {
-          c.rig.leftArm.rotation.x = THREE.MathUtils.damp(c.rig.leftArm.rotation.x, 0.04, 10, dt);
-          c.rig.rightArm.rotation.x = THREE.MathUtils.damp(c.rig.rightArm.rotation.x, -0.04, 10, dt);
+        const idleBreath = Math.sin(this.elapsedMatch * 2.1 + c.id) * 0.025;
+        if (isEmptyHand) {
+          c.rig.leftArm.rotation.x = THREE.MathUtils.damp(c.rig.leftArm.rotation.x, 0.04 + idleBreath, 10, dt);
+          c.rig.rightArm.rotation.x = THREE.MathUtils.damp(c.rig.rightArm.rotation.x, -0.04 - idleBreath, 10, dt);
         }
-        c.rig.group.rotation.x = THREE.MathUtils.damp(c.rig.group.rotation.x, 0, 10, dt);
-        c.rig.headGroup.rotation.x = THREE.MathUtils.damp(c.rig.headGroup.rotation.x, 0, 10, dt);
+        c.rig.group.rotation.x = THREE.MathUtils.damp(c.rig.group.rotation.x, c.staggerPitch ?? 0, 10, dt);
+        c.rig.group.rotation.z = THREE.MathUtils.damp(c.rig.group.rotation.z, c.staggerRoll ?? 0, 10, dt);
+        c.rig.headGroup.rotation.x = THREE.MathUtils.damp(c.rig.headGroup.rotation.x, idleBreath * 0.45, 8, dt);
+        c.rig.headGroup.rotation.y = THREE.MathUtils.damp(c.rig.headGroup.rotation.y, Math.sin(this.elapsedMatch * 0.9 + c.id) * 0.05, 6, dt);
       }
 
       if (c.inVehicleId === null) {
@@ -3508,6 +5593,9 @@ export class BattleRoyaleEngine {
               c.vy = 0;
               c.grounded = true;
               this.playerFallPeakY = surfY;
+              if (dropHeight >= 1.1 && dropHeight < 4.5) {
+                this.audio.playJumpLand(this.getPlayerSurface(c));
+              }
               // Lethal rooftop fall damage!
               if (dropHeight >= 8.6) {
                 c.hp = 0;
@@ -3599,6 +5687,38 @@ export class BattleRoyaleEngine {
     if (pNow) {
       this.sunLight.position.set(pNow.x + 125, 165, pNow.z + 92);
       this.sunLight.target.position.set(pNow.x, 0, pNow.z);
+
+      const drv = pNow.inVehicleId !== null ? this.vehicles.find((vh) => vh.id === pNow.inVehicleId) : null;
+      const spdRatio = drv ? Math.abs(drv.speed) / 32 : Math.hypot(pNow.vx, pNow.vz) / 14;
+      const ambientOn = pNow.alive && !this.paused && !this.storyActive && !this.maternityActive && !this.suiteGatherActive;
+      this.audio.updateAmbience(ambientOn, {
+        indoors: this.isInsideBuilding(pNow.x, pNow.z, pNow.y),
+        rainIntensity: this.rainIntensity,
+        inWater: isPointInWater(pNow.x, pNow.z, this.mapConfig),
+        speedRatio: spdRatio,
+      });
+
+      // Continuous distance-attenuated police / ambulance sirens
+      let nearestSirenDist = Infinity;
+      let nearestIsAmbulance = false;
+      for (const v of this.vehicles) {
+        if (v.hp <= 0) continue;
+        const sirenWantedPolice = v.kind === 'police_car' && (this.wantedStars > 0 || v.driverId === pNow.id);
+        const sirenRescueAmb =
+          v.kind === 'ambulance' &&
+          ((this.ambulanceActive && this.rescueAmbulanceId === v.id) || v.driverId === pNow.id);
+        if (!sirenWantedPolice && !sirenRescueAmb) continue;
+        const d = v.driverId === pNow.id ? 26 : Math.hypot(v.x - pNow.x, v.z - pNow.z);
+        if (d < nearestSirenDist) {
+          nearestSirenDist = d;
+          nearestIsAmbulance = v.kind === 'ambulance';
+        }
+      }
+      if (ambientOn && nearestSirenDist < 120) {
+        this.audio.updateSiren(true, nearestSirenDist / 120, nearestIsAmbulance);
+      } else {
+        this.audio.updateSiren(false, 1, false);
+      }
     }
 
     this.updateCamera(dt);
@@ -3640,14 +5760,18 @@ export class BattleRoyaleEngine {
         }
       }
 
-      if (v.fuel > 0 && Math.abs(fwd) > 0.05) {
+      const prevSpd = v.prevSpeed ?? v.speed;
+      if (v.hp > 0 && v.fuel > 0 && Math.abs(fwd) > 0.05) {
         const maxFwd = isPlane ? 46 : isHeli ? 32 : isBoat ? 28 : isPointInWater(v.x, v.z, this.mapConfig) ? 10 : 32;
         const accel = isPlane ? 24 : isHeli ? 20 : 22;
         v.speed = THREE.MathUtils.clamp(v.speed + fwd * accel * dt, isPlane ? -6 : -11, maxFwd);
         v.fuel = Math.max(0, v.fuel - dt * 0.45);
       } else {
-        v.speed = THREE.MathUtils.damp(v.speed, 0, isPlane ? 0.85 : 2.2, dt);
+        v.speed = THREE.MathUtils.damp(v.speed, 0, isPlane ? 0.85 : v.hp <= 0 ? 4.2 : 2.2, dt);
       }
+      const accelDelta = (v.speed - prevSpd) / Math.max(dt, 0.001);
+      v.prevSpeed = v.speed;
+
       v.steer = THREE.MathUtils.damp(v.steer, steerIn * 0.45 * this.settings.vehicleSensitivity, 7, dt);
       if (isHeli || Math.abs(v.speed) > 0.4) {
         const dirSign = v.speed >= -0.2 ? 1 : -1;
@@ -3657,8 +5781,10 @@ export class BattleRoyaleEngine {
 
       const prevX = v.x;
       const prevZ = v.z;
-      let nx = v.x - Math.sin(v.yaw) * v.speed * dt;
-      let nz = v.z - Math.cos(v.yaw) * v.speed * dt;
+      let nx = v.x - Math.sin(v.yaw) * v.speed * dt + (v.knockVx ?? 0) * dt;
+      let nz = v.z - Math.cos(v.yaw) * v.speed * dt + (v.knockVz ?? 0) * dt;
+      v.knockVx = THREE.MathUtils.damp(v.knockVx ?? 0, 0, 5.5, dt);
+      v.knockVz = THREE.MathUtils.damp(v.knockVz ?? 0, 0, 5.5, dt);
 
       if (isBoat) {
         // Boats stay smoothly on the water channel
@@ -3671,53 +5797,109 @@ export class BattleRoyaleEngine {
         v.x = nx;
         v.z = nz;
         v.y = this.mapConfig.waterY + 0.16 + Math.sin(this.elapsedMatch * 2.2) * 0.08;
+        this.resolveVehicleCollisions(v, p, true);
       } else if (isHeli || isPlane) {
         // Flight vertical controls (Space / Shift / HUD ascend vs KeyC / HUD descend)
         const upKey = this.keys.has('Space') || this.keys.has('ShiftLeft') || this.flyVerticalInput === 1 ? 1 : 0;
         const dnKey = this.keys.has('KeyC') || this.flyVerticalInput === -1 ? 1 : 0;
         const vCmd = upKey - dnKey;
-        const gY = Math.max(this.mapConfig.waterY + 0.2, getSurfaceHeightAt(nx, nz, v.y, this.mapConfig));
+        const airRadius = this.getVehicleRadius(v.kind);
+        const half = this.mapConfig.playableHalf + 24;
+        const clampedX = THREE.MathUtils.clamp(nx, -half, half);
+        const clampedZ = THREE.MathUtils.clamp(nz, -half, half);
 
+        // Real building/wall horizontal collision when flying below roof height!
+        const pushedAir = this.pushOutOfObstacles(clampedX, clampedZ, airRadius, v.y + 0.6);
+        const airHitDist = Math.hypot(pushedAir.x - clampedX, pushedAir.z - clampedZ);
+        if (airHitDist > 0.14) {
+          const hitSpeed = Math.abs(v.speed);
+          if (hitSpeed > 5.5) {
+            const crashDmg = Math.min(42, Math.round((hitSpeed - 4.0) * 1.65));
+            v.hp = Math.max(0, v.hp - crashDmg * 1.2);
+            p.hp = Math.max(0, p.hp - Math.round(crashDmg * 0.75));
+            this.injuryPct = Math.min(100, this.injuryPct + Math.round(crashDmg * 0.4));
+            this.timeSinceDamage = 0;
+            this.damageVignette = Math.min(1, this.damageVignette + 0.72);
+            this.audio.playDamageTaken();
+            this.spawnSparks(pushedAir.x, v.y + 1.2, pushedAir.z, 10);
+            this.spawnCrashSmoke(pushedAir.x, v.y + 1.4, pushedAir.z, 3);
+            this.showNote(`${isHeli ? 'হেলিকপ্টার' : 'প্লেন'} বিল্ডিংয়ে ধাক্কা! -${Math.round(crashDmg * 0.75)} HP`);
+            if (p.hp <= 0) {
+              this.eliminate(p, null, 'বিমান দুর্ঘটনা', false);
+              return;
+            }
+          }
+          // Rebound slightly away from the wall
+          v.speed *= -0.18;
+        }
+        v.x = pushedAir.x;
+        v.z = pushedAir.z;
+
+        // Roof & terrain landing surface check (can land on skyscrapers / bank / home roof!)
+        const gY = this.getAircraftLandingY(v.x, v.z, v.y);
         if (isHeli) {
           v.vy = THREE.MathUtils.damp(v.vy, vCmd * 13, 6, dt);
         } else {
-          // Plane lifts cleanly once moving forward, or descends slowly if very slow
           const canClimb = Math.abs(v.speed) > 10;
           const targetVy = vCmd > 0 ? (canClimb ? 12 : 0) : vCmd < 0 ? -12 : v.y > gY + 1 && Math.abs(v.speed) < 9 ? -5 : 0;
           v.vy = THREE.MathUtils.damp(v.vy, targetVy, 5, dt);
         }
-        const half = this.mapConfig.playableHalf + 24;
-        v.x = THREE.MathUtils.clamp(nx, -half, half);
-        v.z = THREE.MathUtils.clamp(nz, -half, half);
         v.y = Math.min(95, Math.max(gY, v.y + v.vy * dt));
         if (v.y <= gY + 0.05 && v.vy < 0) v.vy = 0;
+
+        this.resolveVehicleCollisions(v, p, true);
         v.rig.group.rotation.x = THREE.MathUtils.damp(v.rig.group.rotation.x, v.vy * 0.022 - (isHeli ? v.speed * 0.008 : 0), 6, dt);
         v.rig.group.rotation.z = THREE.MathUtils.damp(v.rig.group.rotation.z, -v.steer * 0.35, 6, dt);
       } else {
-        const pushed = this.pushOutOfObstacles(nx, nz, 1.9, v.y);
+        const vehRadius = this.getVehicleRadius(v.kind) * 0.88;
+        const pushed = this.pushOutOfObstacles(nx, nz, vehRadius, v.y);
         const impactDist = Math.hypot(pushed.x - nx, pushed.z - nz);
         if (impactDist > 0.14) {
           const impactSpeed = Math.abs(v.speed);
-          if (impactSpeed > 8.5) {
-            const crashDmg = Math.min(36, Math.round((impactSpeed - 6.5) * 1.45));
+          if (impactSpeed > 7.5) {
+            const crashDmg = Math.min(36, Math.round((impactSpeed - 6.0) * 1.45));
             v.hp = Math.max(0, v.hp - crashDmg * 1.3);
             p.hp = Math.max(0, p.hp - crashDmg);
+            this.injuryPct = Math.min(100, this.injuryPct + Math.round(crashDmg * 0.45));
             this.timeSinceDamage = 0;
             this.damageVignette = Math.min(1, this.damageVignette + 0.65);
             this.audio.playDamageTaken();
             this.spawnSparks(v.x - Math.sin(v.yaw) * 2.1, v.y + 1.1, v.z - Math.cos(v.yaw) * 2.1, 8);
+            this.spawnCrashSmoke(v.x - Math.sin(v.yaw) * 1.8, v.y + 1.2, v.z - Math.cos(v.yaw) * 1.8, 2);
             this.showNote(`বিল্ডিংয়ে ধাক্কা! -${crashDmg} HP`);
             if (p.hp <= 0) {
               this.eliminate(p, null, 'গাড়ি দুর্ঘটনা', false);
               return;
             }
           }
-          v.speed *= 0.22;
+          v.speed *= -0.18;
         }
         v.x = pushed.x;
         v.z = pushed.z;
         v.y = Math.max(this.mapConfig.waterY - 0.35, getSurfaceHeightAt(v.x, v.z, v.y, this.mapConfig));
+        this.resolveVehicleCollisions(v, p, true);
+        this.resolveVehicleVsPeople(v, p);
+
+        // Realistic chassis squat/dive + cornering body roll + working red brake lights
+        const braking = fwd < -0.1 && v.speed > -0.5;
+        this.setVehicleBrakeLights(v, braking || v.speed < -0.6);
+        if ((braking && v.speed > 9.5) || (Math.abs(v.steer) > 0.34 && Math.abs(v.speed) > 15.5)) {
+          this.audio.playTireScreech(Math.min(1, Math.abs(v.speed) / 24));
+        }
+        const pitchTarget = THREE.MathUtils.clamp(-accelDelta * 0.0022, -0.055, 0.055);
+        const rollTarget = THREE.MathUtils.clamp(-v.steer * Math.min(1, Math.abs(v.speed) / 14) * 0.14, -0.09, 0.09);
+        v.rig.group.rotation.x = THREE.MathUtils.damp(v.rig.group.rotation.x, pitchTarget, 8, dt);
+        v.rig.group.rotation.z = THREE.MathUtils.damp(v.rig.group.rotation.z, rollTarget, 8, dt);
       }
+
+      if (v.hp < 55) {
+        v.smokeTimer = (v.smokeTimer ?? 0) - dt;
+        if (v.smokeTimer <= 0) {
+          v.smokeTimer = v.hp < 25 ? 0.18 : 0.42;
+          this.spawnCrashSmoke(v.x - Math.sin(v.yaw) * 1.5, v.y + 1.35, v.z - Math.cos(v.yaw) * 1.5, 1);
+        }
+      }
+      if (v.kind === 'police_car' || v.kind === 'ambulance') this.flashEmergencySiren(v);
 
       v.rig.group.position.set(v.x, v.y, v.z);
       v.rig.group.rotation.y = v.yaw;
@@ -3731,7 +5913,7 @@ export class BattleRoyaleEngine {
       p.y = v.y;
       p.z = v.z;
       p.yaw = v.yaw;
-      this.audio.updateVehicleEngine(true, Math.abs(v.speed) / (isPlane ? 46 : 29));
+      this.audio.updateVehicleEngine(v.hp > 0, Math.abs(v.speed) / (isPlane ? 46 : 29));
       return;
     }
 
@@ -3789,7 +5971,18 @@ export class BattleRoyaleEngine {
     const moved = this.pushOutOfObstacles(p.x + p.vx * dt, p.z + p.vz * dt, 0.68, p.y);
     p.x = moved.x;
     p.z = moved.z;
-    this.distanceTraveled += Math.hypot(p.x - prevX, p.z - prevZ);
+    const stepMoved = Math.hypot(p.x - prevX, p.z - prevZ);
+    this.distanceTraveled += stepMoved;
+    if (p.grounded && stepMoved > 0.008) {
+      this.footstepDistAccum += stepMoved;
+      const stride = p.crouching ? 1.15 : this.playerSprinting ? 1.65 : 1.38;
+      if (this.footstepDistAccum >= stride) {
+        this.footstepDistAccum = 0;
+        this.audio.playFootstep(this.getPlayerSurface(p), this.playerSprinting, p.crouching);
+      }
+    } else if (!p.grounded) {
+      this.footstepDistAccum = 0;
+    }
 
     if (this.mouseDown || this.touch.firing) {
       const pitch = p.pitch + this.recoilPitchOffset;
@@ -3876,7 +6069,7 @@ export class BattleRoyaleEngine {
         v.fuel = Math.max(0, v.fuel - dt * 0.7);
         const nx = v.x - Math.sin(v.yaw) * v.speed * dt;
         const nz = v.z - Math.cos(v.yaw) * v.speed * dt;
-        const pushed = this.pushOutOfObstacles(nx, nz, 1.9, v.y);
+        const pushed = this.pushOutOfObstacles(nx, nz, this.getVehicleRadius(v.kind) * 0.88, v.y);
         if (Math.hypot(pushed.x - nx, pushed.z - nz) > 0.15) {
           v.yaw += 0.85 * dt;
           v.speed *= 0.45;
@@ -3884,6 +6077,11 @@ export class BattleRoyaleEngine {
         v.x = pushed.x;
         v.z = pushed.z;
         v.y = Math.max(this.mapConfig.waterY - 0.35, getSurfaceHeightAt(v.x, v.z, v.y, this.mapConfig));
+        const pl = this.getPlayer();
+        if (pl) {
+          this.resolveVehicleCollisions(v, pl, false);
+          this.resolveVehicleVsPeople(v, pl);
+        }
         v.rig.group.position.set(v.x, v.y, v.z);
         v.rig.group.rotation.y = v.yaw;
         v.rig.wheels.forEach((w, idx) => {
@@ -4018,7 +6216,8 @@ export class BattleRoyaleEngine {
           if (Math.hypot(nx - c.x, nz - c.z) < hitRadius && ny >= c.y && ny <= c.y + 2.05) {
             const isHeadshot = ny >= c.y + 1.48;
             const attacker = this.combatants.find((a) => a.id === pr.ownerId) ?? null;
-            this.applyDamage(c, attacker, pr.weaponId, isHeadshot);
+            const pSpd = Math.hypot(pr.vx, pr.vz) || 1;
+            this.applyDamage(c, attacker, pr.weaponId, isHeadshot, pr.vx / pSpd, pr.vz / pSpd);
             this.spawnSparks(nx, ny, nz, 5);
             remove = true;
             break;
@@ -4033,6 +6232,12 @@ export class BattleRoyaleEngine {
             const tierMult = (this.ownedWeaponTiers[pr.weaponId] ?? 1) === 3 ? 1.35 : (this.ownedWeaponTiers[pr.weaponId] ?? 1) === 2 ? 1.15 : 1.0;
             npc.hp -= (isHeadshot ? 85 : 38) * tierMult;
             npc.alerted = true;
+            const nSpd = Math.hypot(pr.vx, pr.vz) || 1;
+            const kick = isHeadshot ? 5.2 : 3.2;
+            npc.knockVx = (npc.knockVx ?? 0) + (pr.vx / nSpd) * kick;
+            npc.knockVz = (npc.knockVz ?? 0) + (pr.vz / nSpd) * kick;
+            npc.staggerTimer = 0.36;
+            npc.staggerPitch = isHeadshot ? -0.44 : -0.26;
             this.hitFlash = 1;
             this.headshotHit = isHeadshot;
             this.audio.playHitMarker(isHeadshot, false);
@@ -4052,12 +6257,14 @@ export class BattleRoyaleEngine {
             if (npc.role === 'citizen' || npc.role === 'vendor') {
               if (npc.hp > 0) {
                 npc.hostile = true;
+                npc.chaseTimer = Math.max(npc.chaseTimer ?? 0, 60);
                 this.dispatchAmbulanceTo(npc.x, npc.z);
               }
             }
             if (npc.hp <= 0) {
               npc.alive = false;
-              npc.rig.group.visible = false;
+              npc.rig.group.rotation.x = -Math.PI * 0.46;
+              npc.rig.group.position.y = npc.y + 0.22;
               this.kills += 1;
               if (npc.role === 'citizen' || npc.role === 'vendor') {
                 this.dispatchAmbulanceTo(npc.x, npc.z);
@@ -4127,38 +6334,127 @@ export class BattleRoyaleEngine {
       this.oxygenPct = Math.min(100, this.oxygenPct + 24 * dt);
     }
 
-    // 2. AI Traffic Cars cruising city avenues (stop if driver enters!)
+    // 2. Two-Way AI Traffic Fleet with real lane following, obstacle braking, traffic jams & knockback
+    this.aiTrafficHornCooldown = Math.max(0, this.aiTrafficHornCooldown - dt);
     const wps = this.viceData?.trafficWaypoints ?? [];
     for (const v of this.vehicles) {
-      if (!v.aiTraffic || v.driverId !== null || v.hp <= 0 || wps.length === 0) continue;
-      const wpIdx = v.trafficWpIndex ?? 0;
-      const wp = wps[wpIdx % wps.length];
+      if (v.driverId !== null) continue;
+      // Apply knockback sliding even on parked or wrecked vehicles!
+      this.stepVehicleKnockback(v, dt);
+
+      if (v.hp < 55) {
+        v.smokeTimer = (v.smokeTimer ?? 0) - dt;
+        if (v.smokeTimer <= 0) {
+          v.smokeTimer = v.hp < 25 ? 0.25 : 0.55;
+          this.spawnCrashSmoke(v.x - Math.sin(v.yaw) * 1.4, v.y + 1.3, v.z - Math.cos(v.yaw) * 1.4, 1);
+        }
+      }
+
+      if (!v.aiTraffic || v.hp <= 0 || wps.length === 0) {
+        if (v.hp <= 0 || Math.abs(v.speed) < 0.5) this.setVehicleBrakeLights(v, false);
+        continue;
+      }
+
+      if (v.kind === 'police_car' || v.kind === 'ambulance') this.flashEmergencySiren(v);
+
+      const loopBase = (v.trafficLoop ?? 0) === 1 && wps.length >= 8 ? 4 : 0;
+      const loopLen = wps.length >= 8 ? 4 : wps.length;
+      const wpIdx = (v.trafficWpIndex ?? 0) % loopLen;
+      const wp = wps[loopBase + wpIdx];
       const dx = wp.x - v.x;
       const dz = wp.z - v.z;
       const d = Math.hypot(dx, dz);
-      if (d < 8) {
-        v.trafficWpIndex = (wpIdx + 1) % wps.length;
+      if (d < 8.5) {
+        v.trafficWpIndex = (wpIdx + 1) % loopLen;
+      }
+
+      // Forward obstacle sensor (creates authentic bumper-to-bumper traffic jams!)
+      const fx = -Math.sin(v.yaw);
+      const fz = -Math.cos(v.yaw);
+      const rx = -fz;
+      const rz = fx;
+      let targetSpeed = v.cruiseSpeed ?? 10.5;
+      let braking = false;
+
+      if ((v.jamTimer ?? 0) > 0) {
+        v.jamTimer = Math.max(0, (v.jamTimer ?? 0) - dt);
+        targetSpeed = 0;
+        braking = true;
       } else {
-        const targetYaw = Math.atan2(-dx, -dz);
-        let diff = targetYaw - v.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        v.steer = THREE.MathUtils.clamp(diff * 0.85, -0.45, 0.45);
-        v.speed = 10.5;
-        v.yaw += v.steer * dt * 2.2;
+        for (const other of this.vehicles) {
+          if (other.id === v.id || Math.abs(other.y - v.y) > 2.8) continue;
+          const ox = other.x - v.x;
+          const oz = other.z - v.z;
+          const ahead = ox * fx + oz * fz;
+          if (ahead < 0.5 || ahead > 15.0) continue;
+          const lateral = Math.abs(ox * rx + oz * rz);
+          const laneClearance = this.getVehicleRadius(other.kind) + 1.15;
+          if (lateral < laneClearance) {
+            const minGap = this.getVehicleRadius(v.kind) + this.getVehicleRadius(other.kind) + 2.4;
+            if (ahead <= minGap) {
+              targetSpeed = 0;
+              braking = true;
+            } else {
+              const t = (ahead - minGap) / Math.max(1, 15.0 - minGap);
+              const followCap = Math.max(0, Math.min(targetSpeed, Math.max(other.speed, 0) * 0.9 + t * targetSpeed * 0.7));
+              if (followCap < targetSpeed - 0.6) braking = true;
+              targetSpeed = Math.min(targetSpeed, followCap);
+            }
+          }
+        }
+        // Also brake cleanly for the player standing on foot in the road
+        if (player.inVehicleId === null && Math.abs(player.y - v.y) < 2.2) {
+          const px = player.x - v.x;
+          const pz = player.z - v.z;
+          const aheadP = px * fx + pz * fz;
+          const latP = Math.abs(px * rx + pz * rz);
+          if (aheadP > 0.5 && aheadP < 12.0 && latP < 2.4) {
+            targetSpeed = aheadP < 5.5 ? 0 : Math.min(targetSpeed, 2.5);
+            braking = true;
+            if (aheadP < 6.0 && this.aiTrafficHornCooldown <= 0 && Math.hypot(px, pz) < 42) {
+              this.aiTrafficHornCooldown = 3.8;
+              this.audio.playCarHorn(v.kind, Math.min(1, Math.hypot(px, pz) / 55));
+            }
+          }
+        }
+      }
+
+      const targetYaw = Math.atan2(-dx, -dz);
+      let diff = targetYaw - v.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      v.steer = THREE.MathUtils.clamp(diff * 0.85, -0.45, 0.45);
+      // Police cruisers shift into faster pursuit speed when wantedStars > 0
+      if (v.kind === 'police_car' && this.wantedStars > 0 && !braking) {
+        targetSpeed = Math.max(targetSpeed, 14.5 + this.wantedStars * 1.1);
+      }
+      // Smooth braking into traffic jams vs gentle acceleration once lane clears
+      if (Math.abs(diff) > 0.6) targetSpeed = Math.min(targetSpeed, 6.2);
+      v.speed = THREE.MathUtils.damp(v.speed, targetSpeed, braking ? 5.8 : 2.6, dt);
+      if (v.speed < 0.15) v.speed = 0;
+
+      if (v.speed > 0.2) {
+        v.yaw += v.steer * Math.min(1, v.speed / 5) * dt * 2.4;
         const nx = v.x - Math.sin(v.yaw) * v.speed * dt;
         const nz = v.z - Math.cos(v.yaw) * v.speed * dt;
-        const pushed = this.pushOutOfObstacles(nx, nz, 1.9, v.y);
+        const pushed = this.pushOutOfObstacles(nx, nz, this.getVehicleRadius(v.kind) * 0.85, v.y);
+        if (Math.hypot(pushed.x - nx, pushed.z - nz) > 0.12) {
+          v.speed *= 0.35;
+          braking = true;
+        }
         v.x = pushed.x;
         v.z = pushed.z;
         v.y = Math.max(this.mapConfig.waterY - 0.35, getSurfaceHeightAt(v.x, v.z, v.y, this.mapConfig));
-        v.rig.group.position.set(v.x, v.y, v.z);
-        v.rig.group.rotation.y = v.yaw;
-        v.rig.wheels.forEach((w, idx) => {
-          w.rotation.x -= v.speed * dt * 1.4;
-          if (idx < 2) w.rotation.y = v.steer;
-        });
       }
+
+      this.resolveVehicleCollisions(v, player, false);
+      this.setVehicleBrakeLights(v, braking || v.speed < 0.35);
+      v.rig.group.position.set(v.x, v.y, v.z);
+      v.rig.group.rotation.y = v.yaw;
+      v.rig.wheels.forEach((w, idx) => {
+        w.rotation.x -= v.speed * dt * 1.4;
+        if (idx < 2) w.rotation.y = v.steer;
+      });
     }
 
     // 3. Dynamic Police Spawn when Wanted Stars > 0
@@ -4221,28 +6517,40 @@ export class BattleRoyaleEngine {
         const dx = player.x - amb.x;
         const dz = player.z - amb.z;
         const dist = Math.hypot(dx, dz);
-        const siren = amb.rig.group.getObjectByName('sirenBar');
-        if (siren) {
-          const flash = Math.sin(performance.now() * 0.015) > 0;
-          const rLamp = siren.children[0] as THREE.Mesh | undefined;
-          const bLamp = siren.children[1] as THREE.Mesh | undefined;
-          if (rLamp) (rLamp.material as THREE.MeshBasicMaterial).color.setHex(flash ? 0xff2222 : 0x450a0a);
-          if (bLamp) (bLamp.material as THREE.MeshBasicMaterial).color.setHex(flash ? 0x172554 : 0x3b82f6);
-        }
+        this.flashEmergencySiren(amb);
         if (dist > 8.5) {
           const targetYaw = Math.atan2(-dx, -dz);
           let diff = targetYaw - amb.yaw;
           while (diff > Math.PI) diff -= Math.PI * 2;
           while (diff < -Math.PI) diff += Math.PI * 2;
           amb.steer = THREE.MathUtils.clamp(diff * 0.9, -0.5, 0.5);
-          amb.speed = 13.5;
+          // Steer gently around blocking cars instead of ghosting through traffic!
+          const afx = -Math.sin(amb.yaw);
+          const afz = -Math.cos(amb.yaw);
+          const arx = -afz;
+          const arz = afx;
+          let ambSpd = 13.5;
+          for (const other of this.vehicles) {
+            if (other.id === amb.id || Math.abs(other.y - amb.y) > 2.8) continue;
+            const ox = other.x - amb.x;
+            const oz = other.z - amb.z;
+            const ahead = ox * afx + oz * afz;
+            const lat = ox * arx + oz * arz;
+            if (ahead > 0.5 && ahead < 11.0 && Math.abs(lat) < 3.6) {
+              amb.steer = THREE.MathUtils.clamp(amb.steer + (lat >= 0 ? -0.42 : 0.42), -0.55, 0.55);
+              if (ahead < 6.0) ambSpd = 5.5;
+            }
+          }
+          amb.speed = THREE.MathUtils.damp(amb.speed, ambSpd, 4.2, dt);
           amb.yaw += amb.steer * dt * 2.5;
           const nx = amb.x - Math.sin(amb.yaw) * amb.speed * dt;
           const nz = amb.z - Math.cos(amb.yaw) * amb.speed * dt;
-          const pushed = this.pushOutOfObstacles(nx, nz, 2.0, amb.y);
+          const pushed = this.pushOutOfObstacles(nx, nz, this.getVehicleRadius('ambulance') * 0.85, amb.y);
           amb.x = pushed.x;
           amb.z = pushed.z;
           amb.y = Math.max(this.mapConfig.waterY, getSurfaceHeightAt(amb.x, amb.z, amb.y, this.mapConfig));
+          this.resolveVehicleCollisions(amb, player, false);
+          this.setVehicleBrakeLights(amb, ambSpd < 7.0);
           amb.rig.group.position.set(amb.x, amb.y, amb.z);
           amb.rig.group.rotation.y = amb.yaw;
           amb.rig.wheels.forEach((w, idx) => {
@@ -4268,13 +6576,28 @@ export class BattleRoyaleEngine {
 
     // 4. Update Ambient NPCs, Vendors, Bank Guards, Police, Hospital Bots & Witness Calls
     let anyPoliceClose = false;
-    const playerInsideClosed = this.isInsideBuilding(player.x, player.z);
+    let maxChaseSec = 0;
+    let chaserLabel: string | null = null;
+    let anyDoorBlocked = false;
+    const playerInsideClosed = this.isInsideBuilding(player.x, player.z, player.y);
+    const shelter = this.getPlayerShelterState(player);
     for (const npc of this.ambientNpcs) {
       if (!npc.alive) continue;
       if (this.storyActive && this.storyPartner?.id === npc.id) continue;
 
+      let npcMoved = false;
+      let npcBangingDoor = false;
       npc.fireCooldown = Math.max(0, npc.fireCooldown - dt);
       npc.punchCooldown = Math.max(0, (npc.punchCooldown ?? 0) - dt);
+      npc.staggerTimer = Math.max(0, (npc.staggerTimer ?? 0) - dt);
+      npc.staggerPitch = THREE.MathUtils.damp(npc.staggerPitch ?? 0, 0, 9.0, dt);
+      if (Math.abs(npc.knockVx ?? 0) > 0.08 || Math.abs(npc.knockVz ?? 0) > 0.08) {
+        const kp = this.pushOutOfObstacles(npc.x + (npc.knockVx ?? 0) * dt, npc.z + (npc.knockVz ?? 0) * dt, 0.55, npc.y);
+        npc.x = kp.x;
+        npc.z = kp.z;
+        npc.knockVx = THREE.MathUtils.damp(npc.knockVx ?? 0, 0, 7.5, dt);
+        npc.knockVz = THREE.MathUtils.damp(npc.knockVz ?? 0, 0, 7.5, dt);
+      }
       const distPlayer = Math.hypot(player.x - npc.x, player.z - npc.z);
 
       if (npc.callingPhone) {
@@ -4290,7 +6613,7 @@ export class BattleRoyaleEngine {
         if (distPlayer < 62) anyPoliceClose = true;
         // Realism Fix: Police stop shooting blindly into the sky (plane/heli > 14m high) or through closed building walls!
         const playerAirborneHigh = player.y - npc.y > 14;
-        const npcInsideSame = this.isInsideBuilding(npc.x, npc.z);
+        const npcInsideSame = this.isInsideBuilding(npc.x, npc.z, npc.y);
         const occludedInBuilding = playerInsideClosed && !npcInsideSame;
 
         if (distPlayer < 75 && !playerAirborneHigh) {
@@ -4298,13 +6621,19 @@ export class BattleRoyaleEngine {
           const dz = player.z - npc.z;
           npc.yaw = Math.atan2(-dx, -dz);
           if (distPlayer > 14 && !occludedInBuilding) {
-            const spd = npc.role === 'police' ? 5.6 : 4.6;
-            const pushed = this.pushOutOfObstacles(
-              npc.x + (dx / distPlayer) * spd * dt,
-              npc.z + (dz / distPlayer) * spd * dt,
-              0.6,
-              npc.y,
-            );
+            const spd = npc.role === 'police' ? 5.8 : 4.8;
+            const ux = dx / distPlayer;
+            const uz = dz / distPlayer;
+            const tryX = npc.x + ux * spd * dt;
+            const tryZ = npc.z + uz * spd * dt;
+            let pushed = this.pushOutOfObstacles(tryX, tryZ, 0.6, npc.y);
+            // Smart corner-detour steering if blocked straight ahead by a building wall
+            if (Math.hypot(pushed.x - tryX, pushed.z - tryZ) > 0.08) {
+              const sideSign = npc.id % 2 === 0 ? 1 : -1;
+              const detX = npc.x + (-uz * sideSign + ux * 0.45) * spd * dt;
+              const detZ = npc.z + (ux * sideSign + uz * 0.45) * spd * dt;
+              pushed = this.pushOutOfObstacles(detX, detZ, 0.6, npc.y);
+            }
             npc.x = pushed.x;
             npc.z = pushed.z;
             npc.walkCycle += dt * spd * 1.4;
@@ -4339,67 +6668,418 @@ export class BattleRoyaleEngine {
           }
         }
       } else if (npc.hostile && (npc.role === 'citizen' || npc.role === 'vendor')) {
-        // Attacked or caught pickpocketing: chase & punch player back!
-        const dx = player.x - npc.x;
-        const dz = player.z - npc.z;
-        npc.yaw = Math.atan2(-dx, -dz);
-        if (distPlayer > 1.8 && distPlayer < 42) {
-          const spd = 4.5;
-          const pushed = this.pushOutOfObstacles(npc.x + (dx / distPlayer) * spd * dt, npc.z + (dz / distPlayer) * spd * dt, 0.55, npc.y);
-          npc.x = pushed.x;
-          npc.z = pushed.z;
-          npc.walkCycle += dt * spd * 1.5;
-        } else if (distPlayer <= 2.1 && (npc.punchCooldown ?? 0) <= 0) {
-          npc.punchCooldown = 1.25;
-          player.hp = Math.max(0, player.hp - 7);
-          this.injuryPct = Math.min(85, this.injuryPct + 2.5);
-          this.damageVignette = Math.min(1, this.damageVignette + 0.4);
-          this.timeSinceDamage = 0;
-          this.showNote(`${npc.name} আপনাকে ঘুষি মেরেছে!`);
-          if (player.hp <= 0) this.eliminate(player, null, npc.name, false);
+        // 3-minute (180s) persistent pickpocket chase with closed-door protection!
+        if (npc.chaseTimer !== undefined) {
+          npc.chaseTimer -= dt;
+          if (npc.chaseTimer <= 0) {
+            npc.chaseTimer = 0;
+            npc.hostile = false;
+            npc.alerted = false;
+            npc.rig.rightArm.rotation.x = 0;
+            this.showNote(`${npc.name} ৩ মিনিট পর ক্লান্ত হয়ে ধাওয়া ছেড়ে দিয়েছে!`);
+            continue;
+          }
+          if (npc.chaseTimer > maxChaseSec) {
+            maxChaseSec = npc.chaseTimer;
+            chaserLabel = npc.name;
+          }
+        }
+
+        const npcInside = this.isInsideBuilding(npc.x, npc.z, npc.y);
+        if (shelter.locked && !npcInside) {
+          // Player locked all doors! Chaser waits outside nearest entrance & bangs on door without clipping inside!
+          anyDoorBlocked = true;
+          const front = shelter.frontWaitPos ?? { x: player.x, z: player.z };
+          const back = shelter.backWaitPos;
+          const doorSpot =
+            back && Math.hypot(npc.x - back.x, npc.z - back.z) < Math.hypot(npc.x - front.x, npc.z - front.z)
+              ? back
+              : front;
+          const tdx = doorSpot.x - npc.x;
+          const tdz = doorSpot.z - npc.z;
+          const dDoor = Math.hypot(tdx, tdz);
+          npc.yaw = Math.atan2(-tdx, -tdz);
+          if (dDoor > 1.7) {
+            const spd = 5.3;
+            const ux = tdx / dDoor;
+            const uz = tdz / dDoor;
+            const tryX = npc.x + ux * spd * dt;
+            const tryZ = npc.z + uz * spd * dt;
+            let pushed = this.pushOutOfObstacles(tryX, tryZ, 0.55, npc.y);
+            if (Math.hypot(pushed.x - tryX, pushed.z - tryZ) > 0.08) {
+              const sideSign = npc.id % 2 === 0 ? 1 : -1;
+              pushed = this.pushOutOfObstacles(
+                npc.x + (-uz * sideSign + ux * 0.45) * spd * dt,
+                npc.z + (ux * sideSign + uz * 0.45) * spd * dt,
+                0.55,
+                npc.y,
+              );
+            }
+            npc.x = pushed.x;
+            npc.z = pushed.z;
+            npc.walkCycle += dt * spd * 1.5;
+            npcMoved = true;
+          } else {
+            npcBangingDoor = true;
+            npc.doorBangCooldown = (npc.doorBangCooldown ?? 2.0) - dt;
+            if (npc.doorBangCooldown <= 0) {
+              npc.doorBangCooldown = 6.5 + Math.random() * 2.5;
+              npc.rig.rightArm.rotation.x = -1.35;
+              this.audio.playReloadClick();
+              this.showNote(`${npc.name} বন্ধ দরজায় ধাক্কা দিচ্ছে: "দরজা খোল!"`);
+            } else if (npc.doorBangCooldown < 5.5) {
+              npc.rig.rightArm.rotation.x = THREE.MathUtils.damp(npc.rig.rightArm.rotation.x, 0, 8, dt);
+            }
+          }
+        } else {
+          // Outdoors OR door was left open -> pursue persistently (even upstairs inside open home!)
+          let targetX = player.x;
+          let targetZ = player.z;
+          if (shelter.building === 'house' && !shelter.locked && !npcInside && shelter.openDoorPos) {
+            targetX = shelter.openDoorPos.x;
+            targetZ = shelter.openDoorPos.z;
+          } else if (
+            shelter.building === 'house' &&
+            npcInside &&
+            this.viceData &&
+            player.y > this.viceData.safeHousePos.y + 2.4 &&
+            npc.y < this.viceData.safeHousePos.y + 2.0
+          ) {
+            // Walk to bottom of Duplex stairs (-68 + 8.9, 80 + 6.4) to climb upstairs!
+            targetX = -68 + 8.9;
+            targetZ = 80 + 6.4;
+          }
+          const dx = targetX - npc.x;
+          const dz = targetZ - npc.z;
+          const distTarget = Math.hypot(dx, dz) || 1;
+          npc.yaw = Math.atan2(-(player.x - npc.x), -(player.z - npc.z));
+          if (distPlayer > 1.75) {
+            const spd = 5.3;
+            const ux = dx / distTarget;
+            const uz = dz / distTarget;
+            const tryX = npc.x + ux * spd * dt;
+            const tryZ = npc.z + uz * spd * dt;
+            let pushed = this.pushOutOfObstacles(tryX, tryZ, 0.55, npc.y);
+            if (Math.hypot(pushed.x - tryX, pushed.z - tryZ) > 0.08) {
+              const sideSign = npc.id % 2 === 0 ? 1 : -1;
+              pushed = this.pushOutOfObstacles(
+                npc.x + (-uz * sideSign + ux * 0.45) * spd * dt,
+                npc.z + (ux * sideSign + uz * 0.45) * spd * dt,
+                0.55,
+                npc.y,
+              );
+            }
+            npc.x = pushed.x;
+            npc.z = pushed.z;
+            npc.walkCycle += dt * spd * 1.5;
+            npcMoved = true;
+          }
+          if (distPlayer <= 1.95 && Math.abs(player.y - npc.y) < 1.8 && (npc.punchCooldown ?? 0) <= 0) {
+            npc.punchCooldown = 1.25;
+            player.hp = Math.max(0, player.hp - 8);
+            this.injuryPct = Math.min(85, this.injuryPct + 3.5);
+            this.damageVignette = Math.min(1, this.damageVignette + 0.42);
+            this.timeSinceDamage = 0;
+            this.showNote(`${npc.name} আপনাকে ধরে ঘুষি মেরেছে! (ইনজুরি বেড়েছে)`);
+            if (player.hp <= 0) this.eliminate(player, null, npc.name, false);
+          }
         }
       } else if (npc.role === 'citizen') {
-        // Sidewalk roaming
-        if (npc.waitTimer > 0) {
+        // Smart pedestrian vehicle dodge (sidestep away from fast oncoming cars!)
+        let dodgeX = 0;
+        let dodgeZ = 0;
+        for (const v of this.vehicles) {
+          if (Math.abs(v.speed) < 4.5 || Math.abs(v.y - npc.y) > 2.2) continue;
+          const vx = npc.x - v.x;
+          const vz = npc.z - v.z;
+          const vd = Math.hypot(vx, vz);
+          if (vd > 0.1 && vd < 8.5) {
+            const vfx = -Math.sin(v.yaw);
+            const vfz = -Math.cos(v.yaw);
+            const inFront = vx * vfx + vz * vfz;
+            if (inFront > 0) {
+              const side = (vx * -vfz + vz * vfx) >= 0 ? 1 : -1;
+              dodgeX += -vfz * side * 3.8;
+              dodgeZ += vfx * side * 3.8;
+              npc.waitTimer = 0;
+            }
+          }
+        }
+
+        // Gentle crowd separation so citizens never stack into one blob
+        let sepX = 0;
+        let sepZ = 0;
+        for (const other of this.ambientNpcs) {
+          if (other.id === npc.id || !other.alive || Math.abs(other.y - npc.y) > 1.8) continue;
+          const sx = npc.x - other.x;
+          const sz = npc.z - other.z;
+          const sd = Math.hypot(sx, sz);
+          if (sd > 0.01 && sd < 1.35) {
+            const push = (1.35 - sd) * 1.4;
+            sepX += (sx / sd) * push;
+            sepZ += (sz / sd) * push;
+          }
+        }
+
+        // Structured sidewalk roaming vs startled gunfire flee!
+        if (npc.alerted && distPlayer > 52) {
+          npc.alerted = false;
+        }
+        if (npc.waitTimer > 0 && dodgeX === 0 && dodgeZ === 0) {
           npc.waitTimer -= dt;
         } else {
           const dx = npc.goalX - npc.x;
           const dz = npc.goalZ - npc.z;
           const d = Math.hypot(dx, dz);
-          if (d < 1.8) {
-            npc.waitTimer = 1.5 + Math.random() * 2.5;
-            npc.goalX = npc.x + (Math.random() - 0.5) * 44;
-            npc.goalZ = npc.z + (Math.random() - 0.5) * 44;
+          if (d < 2.2) {
+            if (npc.alerted) {
+              const awayX = distPlayer > 0.1 ? (npc.x - player.x) / distPlayer : 1;
+              const awayZ = distPlayer > 0.1 ? (npc.z - player.z) / distPlayer : 0;
+              npc.goalX = npc.x + awayX * 30;
+              npc.goalZ = npc.z + awayZ * 30;
+            } else {
+              npc.waitTimer = 1.4 + Math.random() * 2.8;
+              // Prefer strolling along realistic sidewalk corridors instead of highway centers!
+              const sidewalkCorridors: Array<[number, number]> = [
+                [-20.5, 52 + (Math.random() - 0.5) * 80],
+                [-3.5, 76 + (Math.random() - 0.5) * 58],
+                [83.5, 82 + (Math.random() - 0.5) * 52],
+                [100.5, 78 + (Math.random() - 0.5) * 58],
+                [(Math.random() - 0.5) * 120, 52.5],
+                [(Math.random() - 0.5) * 120, 113.5],
+                [-124 + (Math.random() - 0.5) * 24, 44 + (Math.random() - 0.5) * 24],
+                [-162 + (Math.random() - 0.5) * 18, 10 + (Math.random() - 0.5) * 12],
+              ];
+              const pick = sidewalkCorridors[Math.floor(Math.random() * sidewalkCorridors.length)];
+              npc.goalX = pick[0];
+              npc.goalZ = pick[1];
+            }
           } else {
-            const spd = npc.alerted ? 5.8 : 2.15;
-            npc.yaw = Math.atan2(-dx, -dz);
-            const pushed = this.pushOutOfObstacles(npc.x + (dx / d) * spd * dt, npc.z + (dz / d) * spd * dt, 0.55, npc.y);
+            const spd = npc.alerted ? 6.0 : 2.1;
+            const mx = (dx / d) * spd + dodgeX + sepX;
+            const mz = (dz / d) * spd + dodgeZ + sepZ;
+            const mLen = Math.hypot(mx, mz) || 1;
+            const moveSpd = Math.min(npc.alerted ? 6.2 : 3.2, mLen);
+            const dirX = mx / mLen;
+            const dirZ = mz / mLen;
+            npc.yaw = Math.atan2(-dirX, -dirZ);
+            const pushed = this.pushOutOfObstacles(npc.x + dirX * moveSpd * dt, npc.z + dirZ * moveSpd * dt, 0.55, npc.y);
+            // If blocked by a wall while calmly walking, pick a fresh goal
+            if (Math.hypot(pushed.x - (npc.x + dirX * moveSpd * dt), pushed.z - (npc.z + dirZ * moveSpd * dt)) > 0.08 && !npc.alerted) {
+              npc.goalX = npc.x + (Math.random() - 0.5) * 20;
+              npc.goalZ = npc.z + (Math.random() - 0.5) * 20;
+            }
             npc.x = pushed.x;
             npc.z = pushed.z;
-            npc.walkCycle += dt * spd * 1.5;
+            npc.walkCycle += dt * moveSpd * 1.6;
           }
         }
       }
 
-      if (npc.role !== 'doctor' && npc.role !== 'nurse' && npc.role !== 'patient') {
+      if (npc.role === 'doctor' || npc.role === 'nurse') {
+        // Gentle idle head/body turn toward nearby player instead of freezing stiff
+        if (distPlayer < 9) {
+          npc.yaw = Math.atan2(-(player.x - npc.x), -(player.z - npc.z));
+        }
+      } else if (npc.role !== 'patient') {
         npc.y = Math.max(this.mapConfig.waterY, getSurfaceHeightAt(npc.x, npc.z, npc.y, this.mapConfig));
       }
       npc.rig.group.position.set(npc.x, npc.y, npc.z);
       npc.rig.group.rotation.y = npc.yaw;
-      const moving = (npc.role === 'citizen' && npc.waitTimer <= 0) || (npc.hostile && distPlayer > 2.0) || ((npc.role === 'guard' || npc.role === 'police') && npc.alerted && distPlayer > 14);
-      const swing = moving ? Math.sin(npc.walkCycle) * 0.48 : 0;
+      const moving =
+        (npc.role === 'citizen' && !npc.hostile && npc.waitTimer <= 0) ||
+        (npc.hostile && npcMoved) ||
+        ((npc.role === 'guard' || npc.role === 'police') && npc.alerted && distPlayer > 14);
+      const swing = moving ? Math.sin(npc.walkCycle) * (npc.alerted || npc.hostile ? 0.68 : 0.48) : 0;
+      const npcLean = moving ? (npc.alerted || npc.hostile ? 0.075 : 0.035) : 0;
+      npc.rig.group.rotation.x = THREE.MathUtils.damp(
+        npc.rig.group.rotation.x,
+        npcLean + (npc.staggerPitch ?? 0),
+        10,
+        dt,
+      );
       npc.rig.leftLeg.rotation.x = swing;
       npc.rig.rightLeg.rotation.x = -swing;
+      if (!moving) {
+        npc.rig.headGroup.rotation.y = THREE.MathUtils.damp(
+          npc.rig.headGroup.rotation.y,
+          Math.sin(this.elapsedMatch * 0.95 + npc.id) * 0.07,
+          6,
+          dt,
+        );
+      }
       if (!npc.callingPhone && npc.role !== 'guard' && npc.role !== 'police') {
-        npc.rig.leftArm.rotation.x = -swing * 0.72;
-        npc.rig.rightArm.rotation.x = swing * 0.72;
+        if (npcBangingDoor) {
+          npc.rig.leftArm.rotation.x = THREE.MathUtils.damp(npc.rig.leftArm.rotation.x, 0, 8, dt);
+        } else if (npc.role === 'citizen' && npc.alerted) {
+          // Panicked raised-arms flee gesture!
+          npc.rig.leftArm.rotation.x = -1.9 + Math.sin(npc.walkCycle * 1.5) * 0.25;
+          npc.rig.rightArm.rotation.x = -1.9 - Math.sin(npc.walkCycle * 1.5) * 0.25;
+        } else {
+          npc.rig.leftArm.rotation.x = -swing * 0.72;
+          npc.rig.rightArm.rotation.x = swing * 0.72;
+        }
+      }
+    }
+    this.pickpocketChaseSec = Math.ceil(maxChaseSec);
+    this.pickpocketChaserName = chaserLabel;
+    this.pickpocketDoorBlocked = anyDoorBlocked;
+
+    // 4b. Update Invited Phone Companion (Travel -> Knock -> Relocate Call -> Enter!)
+    if (this.invitedNpc && this.invitedNpc.alive && this.viceData && !this.suiteGatherActive) {
+      const inv = this.invitedNpc;
+      const c = this.companionInvite;
+      const dest = this.getCompanionDestinationCoords(c.targetKind, c.targetSuiteNo);
+      if (dest) {
+        const dxW = dest.waitPos.x - inv.x;
+        const dzW = dest.waitPos.z - inv.z;
+        const distWait = Math.hypot(dxW, dzW);
+        c.distanceM = Math.round(distWait);
+
+        if (c.phase === 'traveling') {
+          if (distWait > 1.35) {
+            const spd = 6.2;
+            const ux = dxW / distWait;
+            const uz = dzW / distWait;
+            inv.yaw = Math.atan2(-ux, -uz);
+            const tryX = inv.x + ux * spd * dt;
+            const tryZ = inv.z + uz * spd * dt;
+            if (c.targetKind === 'hotel_suite') {
+              // Inside hotel hallway/elevator approach, steer cleanly along XZ and match suite floorY near hotel
+              const hc = this.viceData.hotelCenter;
+              if (Math.hypot(inv.x - hc.x, inv.z - hc.z) < 18) {
+                inv.x = tryX;
+                inv.z = tryZ;
+                inv.y = THREE.MathUtils.damp(inv.y, dest.waitPos.y, 4.5, dt);
+              } else {
+                const pushed = this.pushOutOfObstacles(tryX, tryZ, 0.5, inv.y);
+                inv.x = pushed.x;
+                inv.z = pushed.z;
+                inv.y = groundHeightAt(inv.x, inv.z, this.mapConfig);
+              }
+            } else {
+              let pushed = this.pushOutOfObstacles(tryX, tryZ, 0.5, inv.y);
+              if (Math.hypot(pushed.x - tryX, pushed.z - tryZ) > 0.08) {
+                pushed = this.pushOutOfObstacles(inv.x + (-uz + ux * 0.4) * spd * dt, inv.z + (ux + uz * 0.4) * spd * dt, 0.5, inv.y);
+              }
+              inv.x = pushed.x;
+              inv.z = pushed.z;
+              inv.y = Math.max(this.mapConfig.waterY, getSurfaceHeightAt(inv.x, inv.z, inv.y, this.mapConfig));
+            }
+            inv.walkCycle += dt * spd * 1.5;
+            const sw = Math.sin(inv.walkCycle) * 0.5;
+            inv.rig.leftLeg.rotation.x = sw;
+            inv.rig.rightLeg.rotation.x = -sw;
+            inv.rig.leftArm.rotation.x = -sw * 0.65;
+            inv.rig.rightArm.rotation.x = sw * 0.65;
+          } else {
+            inv.x = dest.waitPos.x;
+            inv.y = dest.waitPos.y;
+            inv.z = dest.waitPos.z;
+            inv.rig.leftLeg.rotation.x = 0;
+            inv.rig.rightLeg.rotation.x = 0;
+            inv.rig.leftArm.rotation.x = 0;
+            inv.rig.rightArm.rotation.x = 0;
+
+            const door = dest.doorId !== null ? this.doors.find((d) => d.id === dest.doorId) : undefined;
+            const playerNear = this.isPlayerAtCompanionDest(player, c.targetKind, c.targetSuiteNo);
+            if (playerNear) {
+              if (door && door.open) {
+                this.letInvitedCompanionInside();
+              } else {
+                c.phase = 'knocking';
+                this.inviteKnockCooldown = 0.2;
+                this.pushCompanionChat('her', `আমি ${dest.label}-এর বাইরে এসে নক করছি — দরজাটা খুলে দাও!`);
+                this.showNote(`${c.companionName} ${dest.label}-এ নক করছে! দরজা খুলে দিন।`);
+              }
+            } else {
+              c.phase = 'knocking_old';
+              this.inviteOldWaitTimer = 4.0;
+              this.audio.playDoorKnock();
+              inv.rig.rightArm.rotation.x = -1.25;
+              this.pushCompanionChat('her', `আমি ${dest.label}-এর দরজায় এসে নক করছি... কেউ কি ভেতরে আছো?`);
+              this.showNote(`${c.companionName} ${dest.label}-এ নক করছে, কিন্তু আপনাকে পায়নি!`);
+            }
+          }
+        } else if (c.phase === 'knocking') {
+          inv.yaw = Math.atan2(-(dest.insidePos.x - inv.x), -(dest.insidePos.z - inv.z));
+          const door = dest.doorId !== null ? this.doors.find((d) => d.id === dest.doorId) : undefined;
+          if (door && door.open) {
+            this.letInvitedCompanionInside();
+          } else {
+            this.inviteKnockCooldown -= dt;
+            if (this.inviteKnockCooldown <= 0) {
+              this.inviteKnockCooldown = 5.2;
+              this.audio.playDoorKnock();
+              inv.rig.rightArm.rotation.x = -1.25;
+              this.showNote(`${c.companionName} বাইরে দরজায় নক করছে!`);
+            } else {
+              inv.rig.rightArm.rotation.x = THREE.MathUtils.damp(inv.rig.rightArm.rotation.x, 0, 6, dt);
+            }
+            // If player walked far away while she was knocking, switch to calling!
+            if (!this.isPlayerAtCompanionDest(player, c.targetKind, c.targetSuiteNo)) {
+              c.phase = 'knocking_old';
+              this.inviteOldWaitTimer = 2.0;
+            }
+          }
+        } else if (c.phase === 'knocking_old') {
+          inv.rig.rightArm.rotation.x = THREE.MathUtils.damp(inv.rig.rightArm.rotation.x, 0, 6, dt);
+          if (this.isPlayerAtCompanionDest(player, c.targetKind, c.targetSuiteNo)) {
+            c.phase = 'knocking';
+            this.inviteKnockCooldown = 0.2;
+          } else {
+            this.inviteOldWaitTimer -= dt;
+            if (this.inviteOldWaitTimer <= 0) {
+              c.phase = 'calling_relocate';
+              inv.rig.rightArm.rotation.x = 1.65;
+              this.audio.playPhoneRing();
+              this.pushCompanionChat(
+                'her',
+                `বাসায় এসে নক করে তোমাকে পেলাম না! ফোন করছি—তুমি এখন কোথায়? তোমার নতুন লোকেশন পাঠাও, আমি চলে আসছি!`,
+              );
+              this.showNote(`${c.companionName} ফোন করছে: "কোথায় আছো?" — ফোনে গিয়ে বর্তমান লোকেশন দিন!`);
+              this.emitHud();
+            }
+          }
+        } else if (c.phase === 'calling_relocate') {
+          inv.rig.rightArm.rotation.x = 1.65;
+          if (this.isPlayerAtCompanionDest(player, c.targetKind, c.targetSuiteNo)) {
+            c.phase = 'knocking';
+            inv.rig.rightArm.rotation.x = 0;
+          }
+        } else if (c.phase === 'inside') {
+          inv.yaw = Math.atan2(-(player.x - inv.x), -(player.z - inv.z));
+          inv.rig.leftLeg.rotation.x = 0;
+          inv.rig.rightLeg.rotation.x = 0;
+          inv.rig.leftArm.rotation.x = 0;
+          inv.rig.rightArm.rotation.x = 0;
+        }
+        inv.rig.group.position.set(inv.x, inv.y, inv.z);
+        inv.rig.group.rotation.y = inv.yaw;
       }
     }
 
-    // 5. Police Evasion & Hiding Cooldown
+    // 5. Police Evasion & Hiding Cooldown (both exterior house doors or booked hotel suite closed!)
     if (this.wantedStars > 0) {
       const shDoor = this.doors.find((d) => d.id === this.viceData?.safeHouseDoorId);
-      const hiddenSafe = Boolean(this.isInsideBuilding(player.x, player.z) && shDoor && !shDoor.open);
+      const shBackDoor = this.doors.find((d) => d.id === this.viceData?.safeHouseBackDoorId);
+      const bookedSuite = this.bookedHotelRoom
+        ? this.viceData?.hotelSuites.find((s) => s.roomNo === this.bookedHotelRoom)
+        : undefined;
+      const suiteDoor = bookedSuite ? this.doors.find((d) => d.id === bookedSuite.doorId) : undefined;
+      const inClosedHouse = Boolean(
+        this.isInsideBuilding(player.x, player.z, player.y) &&
+        shDoor && !shDoor.open &&
+        (!shBackDoor || !shBackDoor.open),
+      );
+      const inClosedSuite = Boolean(
+        bookedSuite &&
+        suiteDoor && !suiteDoor.open &&
+        Math.abs(player.x - bookedSuite.centerX) < 5.0 &&
+        Math.abs(player.z - bookedSuite.centerZ) < 4.6 &&
+        Math.abs(player.y - bookedSuite.floorY) < 2.2,
+      );
+      const hiddenSafe = inClosedHouse || inClosedSuite;
       if (hiddenSafe || !anyPoliceClose) {
         this.policeSeenTimer += dt;
         if (this.policeSeenTimer > 1.8) {
@@ -4422,6 +7102,35 @@ export class BattleRoyaleEngine {
     const p = this.getPlayer();
     if (!p) return;
 
+    if (this.homeActivity && this.viceData) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 52, 6, dt);
+      this.camera.updateProjectionMatrix();
+      if (this.homeActivity === 'sleeping') {
+        const bed = this.viceData.safeHouseBedPos;
+        _camPos.set(bed.x + 3.2, bed.y + 2.35, bed.z + 3.0);
+        _camTarget.set(bed.x, bed.y + 0.9, bed.z);
+      } else if (this.homeActivity === 'cooking') {
+        const ck = this.viceData.safeHouseCookPos;
+        const sway = Math.sin(this.homeActivityTimer * 1.1) * 0.45;
+        _camPos.set(ck.x + 2.2 + sway, ck.y + 2.05, ck.z + 2.2);
+        _camTarget.set(ck.x, ck.y + 1.35, ck.z - 1.35);
+      } else if (this.homeActivity === 'walking_to_dine') {
+        _camPos.set(p.x + 2.2, p.y + 2.6, p.z + 3.2);
+        _camTarget.set(p.x, p.y + 1.2, p.z - 0.8);
+      } else if (this.homeActivity === 'eating') {
+        const dn = this.viceData.safeHouseDiningPos;
+        _camPos.set(dn.x + 2.9, dn.y + 2.2, dn.z + 2.2);
+        _camTarget.set(dn.x, dn.y + 1.1, dn.z - 1.0);
+      } else {
+        const sh = this.viceData.safeHouseShowerPos;
+        _camPos.set(sh.x + 2.5, sh.y + 2.0, sh.z + 2.6);
+        _camTarget.set(sh.x, sh.y + 1.25, sh.z - 0.25);
+      }
+      this.camera.position.lerp(_camPos, 1 - Math.exp(-5 * dt));
+      this.camera.lookAt(_camTarget);
+      return;
+    }
+
     if (this.maternityActive && this.maternityRig && this.viceData) {
       const { originX: ox, originY: oy, originZ: oz } = this.maternityRig;
       const mt = this.maternityTimer;
@@ -4439,6 +7148,31 @@ export class BattleRoyaleEngine {
       }
       this.camera.position.lerp(_camPos, 1 - Math.exp(-5 * dt));
       this.camera.lookAt(_camTarget);
+      return;
+    }
+
+    if (this.suiteGatherActive && this.suiteGatherPartner && this.viceData) {
+      const venue = this.getSuiteGatherVenue();
+      if (venue) {
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 48, 6, dt);
+        this.camera.updateProjectionMatrix();
+        const stg = this.suiteGatherStage;
+        if (stg === 'sofa_chat') {
+          _camPos.set(venue.sofaCam.x, venue.sofaCam.y, venue.sofaCam.z);
+          _camTarget.set(venue.sofaLook.x, venue.sofaLook.y, venue.sofaLook.z);
+        } else if (stg === 'player_shower' || stg === 'partner_shower') {
+          _camPos.set(venue.showerCam.x, venue.showerCam.y, venue.showerCam.z);
+          _camTarget.set(venue.showerLook.x, venue.showerLook.y, venue.showerLook.z);
+        } else if (stg === 'wardrobe_change') {
+          _camPos.set(venue.wardrobeCam.x, venue.wardrobeCam.y, venue.wardrobeCam.z);
+          _camTarget.set(venue.wardrobeLook.x, venue.wardrobeLook.y, venue.wardrobeLook.z);
+        } else {
+          _camPos.set(venue.bedCam.x, venue.bedCam.y, venue.bedCam.z);
+          _camTarget.set(venue.bedLook.x, venue.bedLook.y, venue.bedLook.z);
+        }
+        this.camera.position.lerp(_camPos, 1 - Math.exp(-5.5 * dt));
+        this.camera.lookAt(_camTarget);
+      }
       return;
     }
 
@@ -4521,7 +7255,7 @@ export class BattleRoyaleEngine {
       return;
     }
 
-    const indoors = this.isInsideBuilding(p.x, p.z);
+    const indoors = this.isInsideBuilding(p.x, p.z, p.y);
     const isAds = p.inVehicleId === null && (this.rightMouseDown || this.touch.ads);
     const inVeh = p.inVehicleId !== null;
     const veh = inVeh ? this.vehicles.find((v) => v.id === p.inVehicleId) : null;
@@ -4594,11 +7328,17 @@ export class BattleRoyaleEngine {
           }
         }
       }
-      if (!nearLootLabel && !nearInteractLabel && Math.hypot(p.x - this.viceData.safeHouseSafePos.x, p.z - this.viceData.safeHouseSafePos.z) < 3.6) {
-        nearInteractLabel = 'বাড়ির সিন্দুক (টাকা জমা/উত্তোলন)';
+      if (!nearLootLabel && !nearInteractLabel && Math.abs(p.y - this.viceData.safeHouseSafePos.y) < 2.2 && Math.hypot(p.x - this.viceData.safeHouseSafePos.x, p.z - this.viceData.safeHouseSafePos.z) < 3.4) {
+        nearInteractLabel = 'বেডরুমের সিন্দুক (টাকা জমা/উত্তোলন)';
       }
-      if (!nearLootLabel && !nearInteractLabel && Math.hypot(p.x - this.viceData.safeHouseBedPos.x, p.z - this.viceData.safeHouseBedPos.z) < 3.2) {
-        nearInteractLabel = 'বিছানায় বিশ্রাম নিন (এনার্জি +১০০%)';
+      if (!nearLootLabel && !nearInteractLabel && Math.abs(p.y - this.viceData.safeHouseBedPos.y) < 2.2 && Math.hypot(p.x - this.viceData.safeHouseBedPos.x, p.z - this.viceData.safeHouseBedPos.z) < 3.2) {
+        nearInteractLabel = 'বেডে ঘুমান (এনার্জি +১০০%, ইমিউনিটি +১০%)';
+      }
+      if (!nearLootLabel && !nearInteractLabel && Math.abs(p.y - this.viceData.safeHouseCookPos.y) < 2.2 && Math.hypot(p.x - this.viceData.safeHouseCookPos.x, p.z - this.viceData.safeHouseCookPos.z) < 3.2) {
+        nearInteractLabel = 'রান্না করুন (শেষে ডাইনিংয়ে অটো খাওয়া)';
+      }
+      if (!nearLootLabel && !nearInteractLabel && Math.abs(p.y - this.viceData.safeHouseShowerPos.y) < 2.2 && Math.hypot(p.x - this.viceData.safeHouseShowerPos.x, p.z - this.viceData.safeHouseShowerPos.z) < 2.8) {
+        nearInteractLabel = 'শাওয়ার নিন (ফ্রেশনেস ও ইমিউনিটি +১৫%)';
       }
       if (!nearLootLabel && !nearInteractLabel && Math.hypot(p.x - this.viceData.mobileShopPos.x, p.z - this.viceData.mobileShopPos.z) < 4.2) {
         nearInteractLabel = 'মোবাইল শপ (ফোন কিনুন)';
@@ -4608,6 +7348,24 @@ export class BattleRoyaleEngine {
       }
       if (!nearLootLabel && !nearInteractLabel && Math.hypot(p.x - this.viceData.hospitalReceptionPos.x, p.z - this.viceData.hospitalReceptionPos.z) < 4.5) {
         nearInteractLabel = 'হাসপাতাল রিসেপশন (চিকিৎসা ও সিন)';
+      }
+      if (!nearLootLabel && !nearInteractLabel && Math.abs(p.y - this.viceData.hotelReceptionPos.y) < 2.2 && Math.hypot(p.x - this.viceData.hotelReceptionPos.x, p.z - this.viceData.hotelReceptionPos.z) < 4.2) {
+        nearInteractLabel = '৫-স্টার হোটেল রিসেপশন (রুম বুক করুন)';
+      }
+      if (!nearLootLabel && !nearInteractLabel && this.getCurrentHotelFloor(p.x, p.y, p.z) !== null && Math.hypot(p.x - this.viceData.hotelElevatorPos.x, p.z - this.viceData.hotelElevatorPos.z) < 3.1) {
+        nearInteractLabel = 'হোটেল লিফট (১ম–৫ম তলা)';
+      }
+      if (!nearLootLabel && !nearInteractLabel && this.bookedHotelRoom) {
+        const bSuite = this.viceData.hotelSuites.find((s) => s.roomNo === this.bookedHotelRoom);
+        if (bSuite && Math.abs(p.y - bSuite.floorY) < 2.2) {
+          if (Math.hypot(p.x - bSuite.tvPos.x, p.z - bSuite.tvPos.z) < 2.6) {
+            nearInteractLabel = `স্মার্ট টিভি অন/অফ (রুম ${bSuite.roomNo})`;
+          } else if (Math.hypot(p.x - bSuite.showerPos.x, p.z - bSuite.showerPos.z) < 2.4) {
+            nearInteractLabel = `সাওয়ার চালু করুন (রুম ${bSuite.roomNo})`;
+          } else if (Math.hypot(p.x - bSuite.bedPos.x, p.z - bSuite.bedPos.z) < 2.8) {
+            nearInteractLabel = `বিছানায় বিশ্রাম (রুম ${bSuite.roomNo})`;
+          }
+        }
       }
       if (!nearLootLabel && !nearInteractLabel) {
         const comp = this.findNearestCompanion(p.x, p.z, 3.8);
@@ -4668,6 +7426,7 @@ export class BattleRoyaleEngine {
       addM('mobile_shop', 'মোবাইল শপ', 'mobile_shop', this.viceData.mobileShopPos.x, this.viceData.mobileShopPos.z);
       addM('gun_shop', 'গান শপ (আর্মারি)', 'gun_shop', this.viceData.gunShopPos.x, this.viceData.gunShopPos.z);
       addM('safehouse', 'নিজের বাড়ি', 'safehouse', this.viceData.safeHousePos.x, this.viceData.safeHousePos.z);
+      addM('hotel', '৫-স্টার হোটেল', 'hotel', this.viceData.hotelCenter.x, this.viceData.hotelCenter.z);
       this.viceData.atmPoints.forEach((a, idx) => {
         addM(`atm_${idx}`, a.label, 'atm', a.x, a.z);
       });
@@ -4734,7 +7493,7 @@ export class BattleRoyaleEngine {
       nearLootLabel,
       nearInteractLabel,
       inWater: isPointInWater(p.x, p.z, this.mapConfig),
-      insideBuilding: this.isInsideBuilding(p.x, p.z),
+      insideBuilding: this.isInsideBuilding(p.x, p.z, p.y),
       aliveCount: alive.length,
       squadAliveCount: squadAlive,
       kills: this.kills,
@@ -4851,6 +7610,74 @@ export class BattleRoyaleEngine {
       viceMarkers,
       canPickpocket,
       hospitalBillCost: this.getHospitalBillCost(),
+      immunityPct: Math.round(this.immunityPct),
+      homeActivity: this.homeActivity,
+      homeActivityLabel:
+        this.homeActivity === 'sleeping'
+          ? this.homeActivityTimer < 3.2
+            ? 'বেডরুমে ঘুমাচ্ছেন... বিশ্রাম চলছে'
+            : 'সকাল হয়েছে! ঘুম থেকে উঠছেন...'
+          : this.homeActivity === 'cooking'
+            ? 'কিচেনে তাজা খাবার রান্না হচ্ছে...'
+            : this.homeActivity === 'walking_to_dine'
+              ? 'খাবার তৈরি! ডাইনিং রুমে যাচ্ছেন...'
+              : this.homeActivity === 'eating'
+                ? 'ডাইনিং রুমে বসে খাবার খাচ্ছেন (+হেলথ ও ইমিউনিটি)...'
+                : this.homeActivity === 'showering'
+                  ? 'বাথরুমে শাওয়ার নিচ্ছেন... ফ্রেশ হচ্ছেন!'
+                  : undefined,
+      homeActivityProgressPct:
+        this.homeActivity === 'sleeping'
+          ? Math.min(100, Math.round((this.homeActivityTimer / 4.5) * 100))
+          : this.homeActivity === 'cooking'
+            ? Math.min(100, Math.round((this.homeActivityTimer / 5.0) * 100))
+            : this.homeActivity === 'walking_to_dine'
+              ? Math.min(100, Math.round((this.homeActivityTimer / 2.2) * 100))
+              : this.homeActivity === 'eating'
+                ? Math.min(100, Math.round((this.homeActivityTimer / 4.5) * 100))
+                : this.homeActivity === 'showering'
+                  ? Math.min(100, Math.round((this.homeActivityTimer / 4.0) * 100))
+                  : 0,
+      bookedHotelRoom: this.bookedHotelRoom,
+      currentHotelFloor: this.getCurrentHotelFloor(p.x, p.y, p.z),
+      hotelSuites: this.viceData?.hotelSuites.map((s) => ({
+        roomNo: s.roomNo,
+        floor: s.floor,
+        tier: s.tier,
+        price: s.price,
+        label: s.label,
+      })),
+      pickpocketChaseSec: this.pickpocketChaseSec,
+      pickpocketChaserName: this.pickpocketChaserName,
+      pickpocketDoorBlocked: this.pickpocketDoorBlocked,
+      companionInvite: {
+        ...this.companionInvite,
+        chat: [...this.companionInvite.chat],
+        lastCompanionIds: [...this.companionInvite.lastCompanionIds],
+      },
+      suiteGather: this.suiteGatherActive
+        ? (() => {
+            const dlg = this.getSuiteGatherDialogue();
+            const venue = this.getSuiteGatherVenue();
+            return {
+              active: true,
+              stage: this.suiteGatherStage,
+              locationLabel: venue?.locationLabel ?? 'স্যুইট',
+              partnerName: this.suiteGatherPartner?.name ?? 'সঙ্গিনী',
+              speaker: dlg.speaker,
+              line: dlg.line,
+              firstShower: this.suiteGatherFirstShower,
+              playerShowered: this.suiteGatherPlayerShowered,
+              partnerShowered: this.suiteGatherPartnerShowered,
+              selectedOutfitIdx: this.suiteGatherOutfitIdx,
+              progressPct:
+                this.suiteGatherDuration > 0
+                  ? Math.min(100, Math.round((this.suiteGatherTimer / this.suiteGatherDuration) * 100))
+                  : 0,
+              stageDuration: this.suiteGatherDuration,
+            };
+          })()
+        : undefined,
     });
   }
 
@@ -4923,7 +7750,11 @@ export class BattleRoyaleEngine {
     else if (e.code === 'KeyF') this.triggerVehicleToggle();
     else if (e.code === 'KeyE') this.triggerLoot();
     else if (e.code === 'KeyP') this.triggerPing('enemy');
-    else if (e.code === 'KeyH') this.triggerHeal('bandage');
+    else if (e.code === 'KeyH') {
+      const p = this.getPlayer();
+      if (p?.inVehicleId !== null && p?.inVehicleId !== undefined) this.triggerVehicleHorn();
+      else this.triggerHeal('bandage');
+    }
     else if (e.code === 'KeyJ') this.triggerHeal('medkit');
     else if (e.code === 'KeyG') this.toggleHolster();
     else if (e.code === 'KeyM' && this.mapConfig.id === 'vice_city') this.setPhoneOpen(!this.phoneOpen);
@@ -5033,6 +7864,10 @@ export class BattleRoyaleEngine {
     this.tracerMatEnemy.dispose();
     this.sparkGeo.dispose();
     this.sparkMat.dispose();
+    this.smokeGeo.dispose();
+    this.smokeMat.dispose();
+    this.rainGeo?.dispose();
+    this.rainMat?.dispose();
     this.renderer.dispose();
     if (dom.parentNode === this.container) this.container.removeChild(dom);
   }

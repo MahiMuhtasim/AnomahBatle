@@ -117,12 +117,14 @@ export interface SoldierRig {
   packMat: THREE.MeshStandardMaterial;
   headGroup: THREE.Group;
   weaponGroup?: THREE.Group;
+  packMesh?: THREE.Mesh;
 }
 
 export interface VehicleRig {
   group: THREE.Group;
   wheels: THREE.Mesh[];
   headlights: THREE.Mesh[];
+  brakeLights?: THREE.Mesh[];
 }
 
 export interface AirdropRig {
@@ -368,7 +370,7 @@ export function rawTerrainHeightAt(x: number, z: number, cfg: MapConfig = active
   if (cfg.riverEnabled) {
     const rz = riverCenterZ(x, cfg);
     const dRiver = Math.abs(z - rz);
-    const bankOuter = cfg.riverWidth + (cfg.id === 'alpine' ? 5.2 : 11.0);
+    const bankOuter = cfg.riverWidth + (cfg.id === 'alpine' || cfg.id === 'vice_city' ? 4.8 : 11.0);
     if (dRiver < bankOuter) {
       const t = 1 - THREE.MathUtils.smoothstep(dRiver, cfg.riverWidth * 0.54, bankOuter);
       const riverBedY = cfg.waterY - 3.6;
@@ -656,6 +658,66 @@ function buildRibbonRoad(
     const cm = new THREE.Mesh(cGeo, curbMat);
     cm.receiveShadow = true;
     grp.add(cm);
+
+    // Urban Vice City upgrades: wide concrete sidewalks + crisp dashed center lane divider
+    if (cfg.id === 'vice_city' && width >= 9.5) {
+      const swPos: number[] = [];
+      const swIdx: number[] = [];
+      const swOuter = halfW + 2.85;
+      const swInner = halfW + 0.55;
+      for (let i = 0; i < run.length; i++) {
+        const prev = run[Math.max(0, i - 1)];
+        const next = run[Math.min(run.length - 1, i + 1)];
+        const tx = next.x - prev.x;
+        const tz = next.z - prev.z;
+        const tLen = Math.hypot(tx, tz) || 1;
+        const nx = -tz / tLen;
+        const nz = tx / tLen;
+        const p = run[i];
+        const sy = p.y + 0.24;
+        swPos.push(p.x - nx * swOuter, sy, p.z - nz * swOuter);
+        swPos.push(p.x - nx * swInner, sy, p.z - nz * swInner);
+        swPos.push(p.x + nx * swInner, sy, p.z + nz * swInner);
+        swPos.push(p.x + nx * swOuter, sy, p.z + nz * swOuter);
+        if (i < run.length - 1) {
+          const sb = i * 4;
+          swIdx.push(sb, sb + 1, sb + 4, sb + 1, sb + 5, sb + 4);
+          swIdx.push(sb + 2, sb + 3, sb + 6, sb + 3, sb + 7, sb + 6);
+        }
+      }
+      const swGeo = new THREE.BufferGeometry();
+      swGeo.setAttribute('position', new THREE.Float32BufferAttribute(swPos, 3));
+      swGeo.setIndex(swIdx);
+      swGeo.computeVertexNormals();
+      const swMesh = new THREE.Mesh(
+        swGeo,
+        new THREE.MeshStandardMaterial({ color: 0xb7bcc0, roughness: 0.9 }),
+      );
+      swMesh.receiveShadow = true;
+      grp.add(swMesh);
+
+      // Dashed white/yellow center lane stripe
+      const dashMat = new THREE.MeshBasicMaterial({ color: 0xf4dc84 });
+      const dashGeo = new THREE.PlaneGeometry(0.24, 3.0);
+      dashGeo.rotateX(-Math.PI / 2);
+      let acc = 0;
+      for (let i = 1; i < run.length; i++) {
+        const a = run[i - 1];
+        const b = run[i];
+        const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+        acc += segLen;
+        if (acc >= 6.4) {
+          acc = 0;
+          const mx = (a.x + b.x) * 0.5;
+          const mz = (a.z + b.z) * 0.5;
+          const my = (a.y + b.y) * 0.5 + 0.175;
+          const dash = new THREE.Mesh(dashGeo, dashMat);
+          dash.position.set(mx, my, mz);
+          dash.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
+          grp.add(dash);
+        }
+      }
+    }
   }
   return grp;
 }
@@ -1244,14 +1306,27 @@ function addUrbanTower(
 ): void {
   const floorY = rawTerrainHeightAt(x, z, cfg);
   const lobbyH = 4.4;
-  const upperH = Math.max(1, floors - 1) * 3.8;
+  const fH = 3.8;
+  const upperFloors = Math.max(1, floors - 1);
+  const upperH = upperFloors * fH;
   const totalH = lobbyH + upperH;
 
   const g = new THREE.Group();
   g.position.set(x, floorY, z);
 
-  // Enterable ground-floor lobby (open south +Z entrance)
-  const doorW = 3.2;
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x2c353d, roughness: 0.45, metalness: 0.5 });
+  const winGlassMat = new THREE.MeshStandardMaterial({
+    color: 0x3b6e8c,
+    emissive: 0xffd58a,
+    emissiveIntensity: 0.08,
+    roughness: 0.14,
+    metalness: 0.65,
+  });
+  const balconyRailMat = new THREE.MeshStandardMaterial({ color: 0x9ec5e6, transparent: true, opacity: 0.48, roughness: 0.15 });
+  const doorGlassMat = new THREE.MeshStandardMaterial({ color: 0x6ba5c9, transparent: true, opacity: 0.62, roughness: 0.12 });
+
+  // Enterable ground-floor lobby (open south +Z entrance with glass storefront flanks)
+  const doorW = 3.6;
   const sideW = (w - doorW) * 0.5;
   const t = 0.45;
   const addW = (lx: number, ly: number, lz: number, sx: number, sy: number, sz: number, mat: THREE.Material) => {
@@ -1267,37 +1342,138 @@ function addUrbanTower(
   addW(-w * 0.5 + sideW * 0.5, lobbyH * 0.5, d * 0.5, sideW, lobbyH, t, trimMat);
   addW(w * 0.5 - sideW * 0.5, lobbyH * 0.5, d * 0.5, sideW, lobbyH, t, trimMat);
 
-  // Storefront awning
+  // Storefront glass showcase panels + metal doorway frame
+  [-1, 1].forEach((s) => {
+    const glassW = Math.max(1.8, sideW - 1.4);
+    const sg = new THREE.Mesh(new THREE.BoxGeometry(glassW, 2.35, 0.12), winGlassMat);
+    sg.name = 'nightWindow';
+    sg.position.set(s * (doorW * 0.5 + sideW * 0.5), 1.9, d * 0.5 + 0.25);
+    g.add(sg);
+    const sf = new THREE.Mesh(new THREE.BoxGeometry(glassW + 0.2, 0.14, 0.26), frameMat);
+    sf.position.set(s * (doorW * 0.5 + sideW * 0.5), 0.72, d * 0.5 + 0.26);
+    g.add(sf);
+    // Entrance jamb pillar
+    const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.28, lobbyH, 0.58), frameMat);
+    jamb.position.set(s * (doorW * 0.5 + 0.08), lobbyH * 0.5, d * 0.5 + 0.08);
+    g.add(jamb);
+    // Partially opened double glass entrance leaf
+    const leaf = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.85, 0.08), doorGlassMat);
+    leaf.position.set(s * (doorW * 0.5 - 0.15), 1.45, d * 0.5 + 0.45);
+    leaf.rotation.y = s * -0.95;
+    g.add(leaf);
+  });
+  const doorHeader = new THREE.Mesh(new THREE.BoxGeometry(doorW + 0.55, 0.36, 0.62), frameMat);
+  doorHeader.position.set(0, 3.05, d * 0.5 + 0.1);
+  g.add(doorHeader);
+
+  // Storefront projecting awning canopy with underside light
   const awning = new THREE.Mesh(
-    new THREE.BoxGeometry(w + 0.8, 0.25, 2.0),
-    new THREE.MeshStandardMaterial({ color: 0x3b6e8c, roughness: 0.65 }),
+    new THREE.BoxGeometry(w + 1.0, 0.28, 2.2),
+    new THREE.MeshStandardMaterial({ color: 0x2a5670, roughness: 0.55 }),
   );
-  awning.position.set(0, lobbyH - 0.5, d * 0.5 + 0.9);
+  awning.position.set(0, lobbyH - 0.32, d * 0.5 + 1.02);
   awning.castShadow = true;
   g.add(awning);
 
-  // Upper glass/concrete tower mass with floor slab ledges & rooftop AC box
-  const upper = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, upperH, d + 0.2), facadeMat);
+  // Upper concrete/glass tower mass
+  const upper = new THREE.Mesh(new THREE.BoxGeometry(w, upperH, d), facadeMat);
   upper.position.set(0, lobbyH + upperH * 0.5, 0);
   upper.castShadow = true;
   upper.receiveShadow = true;
   g.add(upper);
 
-  // Parapet rim + rooftop AC unit
-  const parapet = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.65, d + 0.6), trimMat);
-  parapet.position.set(0, totalH + 0.32, 0);
-  g.add(parapet);
-  const ac = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.3, 2.0), trimMat);
-  ac.position.set(w * 0.2, totalH + 1.0, -d * 0.15);
-  g.add(ac);
+  // Vertical corner pilasters for crisp architectural silhouette
+  [-1, 1].forEach((sx) => {
+    [-1, 1].forEach((sz) => {
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.62, totalH, 0.62), trimMat);
+      pil.position.set(sx * (w * 0.5 + 0.04), totalH * 0.5, sz * (d * 0.5 + 0.04));
+      g.add(pil);
+    });
+  });
+
+  // Floor cornice ledges + 3D framed windows + projecting balconies on all 4 facades
+  const colsX = Math.max(2, Math.floor((w - 2.6) / 3.8));
+  const colsZ = Math.max(2, Math.floor((d - 2.6) / 3.8));
+  const ledgeGeo = new THREE.BoxGeometry(w + 0.68, 0.26, d + 0.68);
+  const winGeoF = new THREE.BoxGeometry(1.75, 1.85, 0.14);
+  const frameGeoF = new THREE.BoxGeometry(2.0, 0.14, 0.32);
+  const winGeoS = new THREE.BoxGeometry(0.14, 1.85, 1.75);
+  const frameGeoS = new THREE.BoxGeometry(0.32, 0.14, 2.0);
+  const balcSlabGeo = new THREE.BoxGeometry(2.35, 0.16, 1.05);
+  const balcRailGeo = new THREE.BoxGeometry(2.3, 0.92, 0.08);
+
+  for (let f = 0; f < upperFloors; f++) {
+    const fy = lobbyH + f * fH;
+    const ledge = new THREE.Mesh(ledgeGeo, trimMat);
+    ledge.position.set(0, fy, 0);
+    g.add(ledge);
+
+    const wy = fy + fH * 0.52;
+    // Front (+Z) & Back (-Z) windows (and balconies on front alternating columns)
+    for (let c = 0; c < colsX; c++) {
+      const wx = -w * 0.5 + 2.4 + (colsX === 1 ? (w - 4.8) * 0.5 : (c / (colsX - 1)) * (w - 4.8));
+      [1, -1].forEach((side) => {
+        const win = new THREE.Mesh(winGeoF, winGlassMat);
+        win.name = 'nightWindow';
+        win.position.set(wx, wy, side * (d * 0.5 + 0.06));
+        g.add(win);
+        const sill = new THREE.Mesh(frameGeoF, frameMat);
+        sill.position.set(wx, wy - 0.98, side * (d * 0.5 + 0.12));
+        g.add(sill);
+        const head = new THREE.Mesh(frameGeoF, frameMat);
+        head.position.set(wx, wy + 0.98, side * (d * 0.5 + 0.1));
+        g.add(head);
+      });
+      if ((c + f) % 2 === 0 && d >= 12) {
+        const bSlab = new THREE.Mesh(balcSlabGeo, trimMat);
+        bSlab.position.set(wx, fy + 0.25, d * 0.5 + 0.54);
+        bSlab.castShadow = true;
+        const bRail = new THREE.Mesh(balcRailGeo, balconyRailMat);
+        bRail.position.set(wx, fy + 0.78, d * 0.5 + 1.0);
+        g.add(bSlab, bRail);
+      }
+    }
+    // Left (-X) & Right (+X) windows
+    for (let c = 0; c < colsZ; c++) {
+      const wz = -d * 0.5 + 2.4 + (colsZ === 1 ? (d - 4.8) * 0.5 : (c / (colsZ - 1)) * (d - 4.8));
+      [1, -1].forEach((side) => {
+        const win = new THREE.Mesh(winGeoS, winGlassMat);
+        win.name = 'nightWindow';
+        win.position.set(side * (w * 0.5 + 0.06), wy, wz);
+        g.add(win);
+        const sill = new THREE.Mesh(frameGeoS, frameMat);
+        sill.position.set(side * (w * 0.5 + 0.12), wy - 0.98, wz);
+        g.add(sill);
+      });
+    }
+  }
+
+  // Hollow rooftop parapet + water tank + dual AC chillers + telecom antenna
+  const parapetH = 0.85;
+  addW(0, totalH + parapetH * 0.5, d * 0.5, w + 0.5, parapetH, 0.38, trimMat);
+  addW(0, totalH + parapetH * 0.5, -d * 0.5, w + 0.5, parapetH, 0.38, trimMat);
+  addW(-w * 0.5, totalH + parapetH * 0.5, 0, 0.38, parapetH, d + 0.5, trimMat);
+  addW(w * 0.5, totalH + parapetH * 0.5, 0, 0.38, parapetH, d + 0.5, trimMat);
+
+  const ac1 = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.25, 1.9), frameMat);
+  ac1.position.set(w * 0.22, totalH + 0.65, -d * 0.16);
+  const ac2 = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.95, 1.6), frameMat);
+  ac2.position.set(w * 0.22 - 2.6, totalH + 0.5, -d * 0.16);
+  const tank = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.05, 1.65, 12), new THREE.MeshStandardMaterial({ color: 0x2b3e50, roughness: 0.45 }));
+  tank.position.set(-w * 0.24, totalH + 1.35, -d * 0.18);
+  const tankLegs = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.7, 1.6), frameMat);
+  tankLegs.position.set(-w * 0.24, totalH + 0.35, -d * 0.18);
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.1, 4.8, 6), frameMat);
+  mast.position.set(-w * 0.35, totalH + 2.4, d * 0.22);
+  g.add(ac1, ac2, tank, tankLegs, mast);
 
   // Lobby floor slab & reception counter
-  const lFloor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.12, d), new THREE.MeshStandardMaterial({ color: 0xc2c6c9, roughness: 0.65 }));
-  lFloor.position.set(0, 0.06, 0);
+  const lFloor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.14, d), new THREE.MeshStandardMaterial({ color: 0xc2c6c9, roughness: 0.62 }));
+  lFloor.position.set(0, 0.07, 0);
   lFloor.receiveShadow = true;
   g.add(lFloor);
-  const counter = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.0, 0.8), trimMat);
-  counter.position.set(0, 0.5, -d * 0.25);
+  const counter = new THREE.Mesh(new THREE.BoxGeometry(3.8, 1.02, 0.85), trimMat);
+  counter.position.set(0, 0.51, -d * 0.25);
   g.add(counter);
 
   group.add(g);
@@ -1307,6 +1483,15 @@ function addUrbanTower(
   obstacles.push({ minX: x + w * 0.5 - t * 0.5, maxX: x + w * 0.5 + t * 0.5, minZ: z - d * 0.5, maxZ: z + d * 0.5, topY: floorY + totalH });
   obstacles.push({ minX: x - w * 0.5, maxX: x - w * 0.5 + sideW, minZ: z + d * 0.5 - t * 0.5, maxZ: z + d * 0.5 + t * 0.5, topY: floorY + lobbyH });
   obstacles.push({ minX: x + w * 0.5 - sideW, maxX: x + w * 0.5, minZ: z + d * 0.5 - t * 0.5, maxZ: z + d * 0.5 + t * 0.5, topY: floorY + lobbyH });
+  // Upper-story solid volume so helicopters/planes collide cleanly above the lobby AND can land on topY!
+  obstacles.push({
+    minX: x - w * 0.5,
+    maxX: x + w * 0.5,
+    minZ: z - d * 0.5,
+    maxZ: z + d * 0.5,
+    minY: floorY + lobbyH,
+    topY: floorY + totalH,
+  });
 
   interiors.push({ minX: x - w * 0.5, maxX: x + w * 0.5, minZ: z - d * 0.5, maxZ: z + d * 0.5, floorY, roofY: floorY + lobbyH, centerX: x, centerZ: z });
   lootPts.push({ x, y: floorY + 0.12, z: z + 0.8, label });
@@ -2747,7 +2932,8 @@ export function buildIslandEnvironment(
   }
 
   // 6. Populate Organic Multi-Branch Trees & Palms away from roads/river/buildings
-  const treeCount = cfg.id === 'alpine' ? 72 : cfg.id === 'desert' ? 54 : cfg.id === 'rooppur' ? 96 : cfg.id === 'hatirjheel' ? 112 : cfg.id === 'vice_city' ? 124 : 138;
+  // Keep Vice City distinctly urban (30 park/outer trees instead of a 124-tree village forest!)
+  const treeCount = cfg.id === 'alpine' ? 72 : cfg.id === 'desert' ? 54 : cfg.id === 'rooppur' ? 96 : cfg.id === 'hatirjheel' ? 112 : cfg.id === 'vice_city' ? 30 : 138;
   const maxR = cfg.playableHalf * 0.92;
   let placed = 0;
   let tries = 0;
@@ -2763,7 +2949,7 @@ export function buildIslandEnvironment(
     if (cfg.id === 'alpine' && (Math.abs(z - 26) < 14 || Math.abs(z - 102) < 10 || Math.abs(z + 108) < 10 || Math.abs(x - 92) < 10 || Math.abs(x + 92) < 10)) continue;
     if (cfg.id === 'rooppur' && (Math.abs(x + 12) < 14 || Math.abs(x - 84) < 14 || Math.abs(z - 26) < 12 || Math.abs(z - 112) < 12 || Math.abs(z + 104) < 12)) continue;
     if (cfg.id === 'hatirjheel' && (Math.abs(x + 10) < 14 || Math.abs(x - 88) < 14 || Math.abs(z - 42) < 12 || Math.abs(z - 118) < 12 || Math.abs(z + 110) < 12)) continue;
-    if (cfg.id === 'vice_city' && (Math.abs(x + 12) < 15 || Math.abs(x - 92) < 15 || Math.abs(x + 124) < 14 || Math.abs(z - 44) < 14 || Math.abs(z - 122) < 14 || Math.abs(z + 114) < 14 || (x > 40 && z > 138))) continue;
+    if (cfg.id === 'vice_city' && (Math.abs(x + 12) < 16 || Math.abs(x - 92) < 16 || Math.abs(x + 124) < 15 || Math.abs(z - 44) < 15 || Math.abs(z - 122) < 15 || Math.abs(z + 114) < 15 || (x > 40 && z > 138) || (x > -100 && x < 170 && z > -20 && z < 135))) continue;
     if (cfg.id === 'delta' && Math.abs(z - (40 + Math.sin(x * 0.015) * 10)) < 9) continue;
     if (keepClear.some(([cx, cz, r]) => Math.hypot(x - cx, z - cz) < r)) continue;
     if (cfg.id === 'desert' && Math.abs(z - riverCenterZ(x, cfg)) > cfg.riverWidth + 32) continue;

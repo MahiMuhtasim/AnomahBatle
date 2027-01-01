@@ -101,6 +101,17 @@ interface GameHudProps {
   onAdvanceStory: () => void;
   onExitStory: () => void;
   onFlyVertical: (dir: -1 | 0 | 1) => void;
+  onToggleHolster?: () => void;
+  onTogglePhone?: () => void;
+  onLetCompanionInside?: () => void;
+  onRelocateCompanionHere?: () => void;
+  onStartSuiteGather?: () => void;
+  onChooseSuiteFirstShower?: (who: 'player' | 'partner') => void;
+  onCycleSuiteSofaLine?: () => void;
+  onSelectSuiteOutfit?: (idx: number) => void;
+  onAdvanceSuiteGather?: () => void;
+  onExitSuiteGather?: () => void;
+  onVehicleHorn?: () => void;
 }
 
 export function GameHud({
@@ -143,6 +154,17 @@ export function GameHud({
   onAdvanceStory,
   onExitStory,
   onFlyVertical,
+  onToggleHolster,
+  onTogglePhone,
+  onLetCompanionInside,
+  onRelocateCompanionHere,
+  onStartSuiteGather,
+  onChooseSuiteFirstShower,
+  onCycleSuiteSofaLine,
+  onSelectSuiteOutfit,
+  onAdvanceSuiteGather,
+  onExitSuiteGather,
+  onVehicleHorn,
 }: GameHudProps) {
   // Multi-touch pointer IDs so left & right thumbs never collide
   const joyRingRef = useRef<HTMLDivElement | null>(null);
@@ -744,6 +766,183 @@ export function GameHud({
     );
   }
 
+  // SUITE / HOME GATHER INTERACTIVE OVERLAY (Sofa Chat -> Shower -> Wardrobe -> Standing -> Reclining Bed)
+  if (snap.suiteGather?.active) {
+    const sg = snap.suiteGather;
+    const stageTitles: Record<typeof sg.stage, string> = {
+      sofa_chat: 'সোফায় আড্ডা',
+      player_shower: 'আপনার শাওয়ার',
+      partner_shower: 'সঙ্গিনীর শাওয়ার',
+      wardrobe_change: 'পোশাক বদল',
+      bed_stand: 'বিছানার পাশে',
+      bed_lean: 'বিছানায় হেলান দিয়ে বিশ্রাম',
+    };
+    const isTimed =
+      sg.stage === 'player_shower' ||
+      sg.stage === 'partner_shower' ||
+      sg.stage === 'bed_lean';
+    const outfitNames = [
+      'রয়্যাল নীল ও গোলাপি',
+      'ক্লাসিক ডার্ক ও গোল্ডেন',
+      'পার্পল নাইট ও এমারেল্ড',
+    ];
+    return (
+      <div className="pointer-events-none absolute inset-0 z-30 flex flex-col justify-between select-none">
+        {/* Compact Top Cinema Bar */}
+        <div className="pointer-events-auto bg-gradient-to-b from-black/70 to-transparent px-3 py-1.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="px-2 py-0.5 rounded bg-pink-500 text-white text-[10px] font-bold">
+              {stageTitles[sg.stage]}
+            </span>
+            <span className="text-[11px] font-medium text-[#e5e9e6]/90 drop-shadow truncate max-w-[200px]">
+              {sg.locationLabel}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setHideSubtitles((v) => !v)}
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-black/45 hover:bg-black/70 border border-white/15 text-[10px] font-medium text-white/90 cursor-pointer"
+              title={hideSubtitles ? 'লেখা দেখুন' : 'লেখা লুকান'}
+            >
+              {hideSubtitles ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+              <span>{hideSubtitles ? 'লেখা দেখুন' : 'লেখা লুকান'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onExitSuiteGather?.()}
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-black/45 hover:bg-black/70 border border-white/15 text-[10px] font-semibold text-white cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+              <span>বের হন</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Bottom Interactive Subtitle & Action Bar */}
+        {(!hideSubtitles || !isTimed) && (
+          <div className="pointer-events-auto px-3 pb-2.5 flex justify-center">
+            <div className="w-full max-w-2xl bg-black/62 backdrop-blur-sm border border-white/15 rounded-lg px-3 py-2 shadow-xl space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#f3b05a]">
+                  <Heart className="w-3 h-3 text-[#ef7b90]" />
+                  <span>{sg.speaker || sg.partnerName}</span>
+                </div>
+                {sg.stage === 'sofa_chat' && onCycleSuiteSofaLine && (
+                  <button
+                    type="button"
+                    onClick={onCycleSuiteSofaLine}
+                    className="px-2 py-0.5 rounded bg-white/12 hover:bg-white/22 text-[#f5f7f5] text-[10px] font-semibold border border-white/15 cursor-pointer"
+                  >
+                    কথা বলুন 💬
+                  </button>
+                )}
+              </div>
+
+              <p className="text-[11px] sm:text-xs text-[#f5f7f5] leading-snug">
+                {sg.line}
+              </p>
+
+              {isTimed && (
+                <div className="h-[3px] w-full bg-white/15 rounded overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-pink-400 to-[#d98a2b] transition-all duration-100"
+                    style={{ width: `${sg.progressPct}%` }}
+                  />
+                </div>
+              )}
+
+              {sg.stage === 'sofa_chat' && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onChooseSuiteFirstShower?.('player')}
+                    className="flex-1 min-w-[140px] px-2.5 py-1 rounded bg-sky-500 hover:bg-sky-400 text-[#0c141c] text-[11px] font-bold cursor-pointer"
+                  >
+                    আমি আগে গোসল করবো
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChooseSuiteFirstShower?.('partner')}
+                    className="flex-1 min-w-[140px] px-2.5 py-1 rounded bg-pink-500 hover:bg-pink-400 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    তুমি আগে গোসল করো
+                  </button>
+                </div>
+              )}
+
+              {(sg.stage === 'player_shower' || sg.stage === 'partner_shower') && (
+                <div className="flex items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onAdvanceSuiteGather?.()}
+                    className="px-3 py-1 rounded bg-[#d98a2b] hover:bg-[#e89d3e] text-[#111613] text-[11px] font-bold cursor-pointer"
+                  >
+                    পরবর্তী ধাপ ▶
+                  </button>
+                </div>
+              )}
+
+              {sg.stage === 'wardrobe_change' && (
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {outfitNames.map((label, idx) => (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => onSelectSuiteOutfit?.(idx)}
+                        className={`px-2 py-1 rounded text-[10px] font-bold border cursor-pointer transition ${
+                          sg.selectedOutfitIdx === idx
+                            ? 'bg-pink-500/85 border-pink-300 text-white'
+                            : 'bg-white/10 hover:bg-white/20 border-white/15 text-[#edf0ec]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => onAdvanceSuiteGather?.()}
+                      className="px-3 py-1 rounded bg-[#d98a2b] hover:bg-[#e89d3e] text-[#111613] text-[11px] font-bold cursor-pointer"
+                    >
+                      বিছানার কাছে যান ▶
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {sg.stage === 'bed_stand' && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onAdvanceSuiteGather?.()}
+                    className="px-3 py-1 rounded bg-pink-500 hover:bg-pink-400 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    বিছানায় হেলান দিয়ে শুয়ে পড়ুন
+                  </button>
+                </div>
+              )}
+
+              {sg.stage === 'bed_lean' && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onAdvanceSuiteGather?.()}
+                    className="px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-[#0c141c] text-[11px] font-bold cursor-pointer"
+                  >
+                    বিশ্রাম সম্পন্ন করুন ✓
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   // CINEMATIC STORY CUTSCENE OVERLAY (Ultra-compact translucent subtitle strip for clear 3D scene visibility!)
   if (snap.storyActive) {
     const step = (snap.storyStep ?? 0) + 1;
@@ -900,34 +1099,46 @@ export function GameHud({
               <span className="text-[#d98a2b] font-bold text-[11px]">কিল {snap.kills}</span>
             </div>
           ) : snap.isViceCity ? (
-            <div className="flex flex-wrap items-center gap-2 px-2.5 py-1 bg-[#111613]/90 border border-[#d98a2b]/35 rounded-md font-display tabular-nums text-[11px] md:text-xs">
-              <div className="flex items-center gap-1">
-                <Banknote className="w-3.5 h-3.5 text-[#5aa66c]" />
-                {snap.taskCompleted ? (
-                  <span className="font-bold text-[#6be088]">টাস্ক-১ সম্পন্ন ✓</span>
-                ) : (
-                  <span className="font-bold text-[#edf0ec]">
-                    টাস্ক-১: ৳{(snap.depositedCash ?? 0).toLocaleString()} / ৳{(snap.targetCash ?? 100000).toLocaleString()}
-                  </span>
+            <div className="flex flex-col gap-1">
+              <div className="flex flex-wrap items-center gap-1.5 px-2 py-0.5 bg-[#111613]/90 border border-[#d98a2b]/35 rounded-md font-display tabular-nums text-[10px] md:text-[11px]">
+                <div className="flex items-center gap-1">
+                  <Banknote className="w-3 h-3 text-[#5aa66c]" />
+                  {snap.taskCompleted ? (
+                    <span className="font-bold text-[#6be088]">টাস্ক-১ সম্পন্ন ✓</span>
+                  ) : (
+                    <span className="font-bold text-[#edf0ec]">
+                      ৳{(snap.depositedCash ?? 0).toLocaleString()} / ৳{(snap.targetCash ?? 100000).toLocaleString()}
+                    </span>
+                  )}
+                </div>
+                <span className="text-white/20">|</span>
+                <div className="text-[#f2c15a] font-bold">
+                  পকেট ৳{(snap.carriedCash ?? 0).toLocaleString()}/{(snap.pocketCap ?? 1000).toLocaleString()}
+                </div>
+                {(snap.wantedStars ?? 0) > 0 && (
+                  <>
+                    <span className="text-white/20">|</span>
+                    <div className="flex items-center gap-0.5 text-[#ff5c4d]">
+                      {[1, 2, 3, 4].map((st) => (
+                        <Star
+                          key={st}
+                          className={`w-2.5 h-2.5 ${st <= (snap.wantedStars ?? 0) ? 'fill-[#ff5c4d] text-[#ff5c4d]' : 'text-white/20'}`}
+                        />
+                      ))}
+                    </div>
+                  </>
                 )}
               </div>
-              <span className="text-white/20">|</span>
-              <div className="text-[#f2c15a] font-bold">
-                হাতে: ৳{(snap.carriedCash ?? 0).toLocaleString()}
+              <div className="flex flex-wrap items-center gap-1.5 px-2 py-0.5 bg-[#111613]/82 border border-white/12 rounded-md text-[9px] tabular-nums">
+                <span className="text-rose-300 font-semibold">ইনজুরি {snap.injuryPct ?? 0}%</span>
+                <span className="text-white/20">·</span>
+                <span className="text-emerald-300 font-semibold">এনার্জি {snap.energyPct ?? 100}%</span>
+                <span className="text-white/20">·</span>
+                <span className="text-sky-300 font-semibold">ইমিউনিটি {snap.immunityPct ?? 78}%</span>
+                {snap.ambulanceActive && (
+                  <span className="text-red-400 font-bold animate-pulse ml-1">অ্যাম্বুলেন্স আসছে</span>
+                )}
               </div>
-              {(snap.wantedStars ?? 0) > 0 && (
-                <>
-                  <span className="text-white/20">|</span>
-                  <div className="flex items-center gap-0.5 text-[#ff5c4d]">
-                    {[1, 2, 3, 4].map((st) => (
-                      <Star
-                        key={st}
-                        className={`w-3 h-3 ${st <= (snap.wantedStars ?? 0) ? 'fill-[#ff5c4d] text-[#ff5c4d]' : 'text-white/20'}`}
-                      />
-                    ))}
-                  </div>
-                </>
-              )}
             </div>
           ) : (
             <div className="flex items-center gap-2.5 px-2.5 py-1 bg-[#111613]/88 border border-white/15 rounded-md font-display tabular-nums text-[11px] md:text-xs">
@@ -961,6 +1172,78 @@ export function GameHud({
             </div>
           )}
 
+          {snap.isViceCity && (snap.pickpocketChaseSec ?? 0) > 0 && (
+            <div
+              className={`w-52 bg-[#111613]/92 border rounded px-2 py-1 text-[9px] tabular-nums ${
+                snap.pickpocketDoorBlocked ? 'border-emerald-400/55' : 'border-rose-500/70'
+              }`}
+            >
+              <div className="flex items-center justify-between font-bold">
+                <span className={snap.pickpocketDoorBlocked ? 'text-emerald-300 truncate max-w-[140px]' : 'text-rose-300 truncate max-w-[140px]'}>
+                  ধাওয়া: {snap.pickpocketChaserName || 'ভুক্তভোগী'}
+                </span>
+                <span className="text-amber-300">
+                  {Math.floor((snap.pickpocketChaseSec ?? 0) / 60)}:
+                  {((snap.pickpocketChaseSec ?? 0) % 60).toString().padStart(2, '0')}
+                </span>
+              </div>
+              <div className={snap.pickpocketDoorBlocked ? 'text-emerald-200/90 mt-0.5' : 'text-rose-200/90 mt-0.5'}>
+                {snap.pickpocketDoorBlocked ? 'দরজা বন্ধ — ধাওয়াকারী বাইরে অপেক্ষা করছে' : 'দরজা খোলা / রাস্তায় আছেন — দরজা বন্ধ করুন!'}
+              </div>
+            </div>
+          )}
+
+          {snap.isViceCity &&
+            snap.companionInvite &&
+            snap.companionInvite.phase !== 'idle' &&
+            snap.companionInvite.phase !== 'negotiating' &&
+            snap.companionInvite.phase !== 'agreed' && (
+              <div className="pointer-events-auto w-56 bg-[#14101c]/92 border border-pink-400/55 rounded px-2 py-1 text-[9px] space-y-1">
+                <div className="flex items-center justify-between font-bold text-pink-200">
+                  <span className="truncate">{snap.companionInvite.companionName}</span>
+                  <span className="text-cyan-300 tabular-nums">{snap.companionInvite.distanceM}m</span>
+                </div>
+                <div className="text-pink-100/90 leading-tight">
+                  {snap.companionInvite.phase === 'traveling' && 'আপনার ঠিকানায় রওনা হয়েছে...'}
+                  {snap.companionInvite.phase === 'knocking' && 'দরজায় নক করছে! দরজা খুলে দিন।'}
+                  {snap.companionInvite.phase === 'knocking_old' && 'আগের দরজায় নক করে আপনাকে পাচ্ছে না...'}
+                  {snap.companionInvite.phase === 'calling_relocate' && 'ফোন করছে: "তুমি এখন কোথায়? লোকেশন দাও!"'}
+                  {snap.companionInvite.phase === 'inside' && 'ঘরের ভিতরে আছে — পাশে গিয়ে কথা বলুন!'}
+                </div>
+                <div className="flex gap-1">
+                  {snap.companionInvite.phase === 'knocking' && onLetCompanionInside && (
+                    <button
+                      type="button"
+                      onClick={onLetCompanionInside}
+                      className="flex-1 py-0.5 px-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+                    >
+                      দরজা খুলে দিন
+                    </button>
+                  )}
+                  {(snap.companionInvite.phase === 'calling_relocate' ||
+                    snap.companionInvite.phase === 'knocking_old') &&
+                    onRelocateCompanionHere && (
+                      <button
+                        type="button"
+                        onClick={onRelocateCompanionHere}
+                        className="flex-1 py-0.5 px-1.5 rounded bg-amber-500 hover:bg-amber-400 text-[#111613] font-bold cursor-pointer"
+                      >
+                        এখানে আসতে বলুন
+                      </button>
+                    )}
+                  {snap.companionInvite.phase === 'inside' && onStartSuiteGather && (
+                    <button
+                      type="button"
+                      onClick={onStartSuiteGather}
+                      className="flex-1 py-0.5 px-1.5 rounded bg-pink-500 hover:bg-pink-400 text-white font-bold cursor-pointer"
+                    >
+                      রুম আড্ডা ও শাওয়ার শুরু করুন
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
           <div className="flex flex-wrap items-center gap-1 text-[9px]">
             {!snap.isViceCity && snap.distanceToSafeZone > 0 && (
               <div className="px-1.5 py-0.5 bg-[#111613]/86 border border-white/15 rounded text-[#e2eef5] tabular-nums">
@@ -991,25 +1274,52 @@ export function GameHud({
           </div>
 
           {snap.statusNote && (
-            <div className="max-w-[230px] px-2 py-0.5 text-[10px] font-medium bg-[#111613]/90 border border-[#d98a2b]/45 text-[#edf0ec] rounded">
+            <div className="max-w-[205px] px-2 py-0.5 text-[9px] font-medium bg-[#111613]/90 border border-[#d98a2b]/45 text-[#edf0ec] rounded leading-tight">
               {snap.statusNote}
             </div>
           )}
         </div>
 
-        <div className="flex items-start gap-1.5">
-          <div className="pointer-events-auto flex flex-col gap-1">
+        <div className="flex items-start gap-1.5 shrink-0">
+          <div className="pointer-events-auto flex flex-wrap justify-end items-center gap-1 max-w-[210px] sm:max-w-none">
+            {snap.isViceCity && onToggleHolster && (
+              <button
+                type="button"
+                onClick={onToggleHolster}
+                className={`px-1.5 py-1 rounded border text-[9px] font-bold cursor-pointer whitespace-nowrap ${
+                  snap.weaponHolstered
+                    ? 'bg-[#141d17]/90 border-emerald-400/40 text-emerald-200'
+                    : 'bg-amber-500/90 border-amber-300 text-[#111613]'
+                }`}
+                title="হাত খালি / অস্ত্র (G)"
+              >
+                {snap.weaponHolstered ? 'খালি হাত' : 'অস্ত্র'}
+              </button>
+            )}
+            {snap.isViceCity && onTogglePhone && (
+              <button
+                type="button"
+                onClick={onTogglePhone}
+                className="px-1.5 py-1 rounded border border-cyan-400/40 bg-[#0f1d24]/90 text-cyan-200 text-[9px] font-bold cursor-pointer whitespace-nowrap"
+                title="ফোন (M)"
+              >
+                ফোন
+              </button>
+            )}
             <button type="button" onClick={onOpenSettings} className="p-1.5 bg-[#111613]/88 border border-white/15 rounded text-[#d98a2b] cursor-pointer" aria-label="সেটিংস">
-              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <SlidersHorizontal className="w-3 h-3" />
             </button>
             <button type="button" onClick={onOpenHudCustomizer} className="px-1.5 py-1 bg-[#111613]/88 border border-white/15 rounded text-[9px] font-bold text-[#edf0ec] cursor-pointer">
               HUD
             </button>
             <button type="button" onClick={onToggleTouch} className={`p-1.5 border rounded cursor-pointer ${touchEnabled ? 'bg-[#4b8bbe]/30 border-[#4b8bbe]/70 text-white' : 'bg-[#111613]/88 border-white/15 text-[#b7c0ba]'}`} aria-label="টাচ টগল">
-              <Smartphone className="w-3.5 h-3.5" />
+              <Smartphone className="w-3 h-3" />
+            </button>
+            <button type="button" onClick={onRequestLandscape} className="p-1.5 bg-[#111613]/88 border border-white/15 rounded text-[#6fb3ff] cursor-pointer" title="ফুলস্ক্রিন" aria-label="ফুলস্ক্রিন">
+              <Maximize2 className="w-3 h-3" />
             </button>
             <button type="button" onClick={onToggleMute} className="p-1.5 bg-[#111613]/88 border border-white/15 rounded text-[#edf0ec] cursor-pointer" aria-label="অডিও">
-              {snap.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+              {snap.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
             </button>
             <button type="button" onClick={onReturnLobby} className="px-1.5 py-1 bg-[#111613]/88 border border-white/15 rounded text-[9px] text-[#c7cfc9] hover:text-white cursor-pointer">
               লবি
@@ -1063,9 +1373,9 @@ export function GameHud({
       </div>
 
       {/* Bottom-CENTER Slim Combined Vitals + Weapon Strip (Leaves BOTH Left & Right Thumb Zones 100% OPEN!) */}
-      <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 pointer-events-auto max-w-[92%]">
+      <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 pointer-events-auto max-w-[66%] sm:max-w-[72%]">
         {/* Compact Vitals */}
-        <div className="bg-[#111613]/90 border border-white/15 rounded-md px-2.5 py-1.5 w-[170px] sm:w-[205px]">
+        <div className="bg-[#111613]/90 border border-white/15 rounded-md px-2 py-1 w-[136px] sm:w-[178px]">
           <div className="flex items-center justify-between text-[10px] mb-0.5 tabular-nums">
             <span className="flex items-center gap-1 text-[#edf0ec] font-bold">
               <HeartPulse className="w-3 h-3 text-[#5aa66c]" /> {snap.hp}
@@ -1110,7 +1420,7 @@ export function GameHud({
         </div>
 
         {/* Compact Weapon / Vehicle Readout */}
-        <div className="bg-[#111613]/90 border border-white/15 rounded-md px-2.5 py-1.5 w-[180px] sm:w-[215px]">
+        <div className="bg-[#111613]/90 border border-white/15 rounded-md px-2 py-1 w-[148px] sm:w-[192px]">
           {snap.inVehicle ? (
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -1146,6 +1456,19 @@ export function GameHud({
                     </button>
                   </div>
                 )}
+                {snap.vehicleKind !== 'boat' &&
+                  snap.vehicleKind !== 'helicopter' &&
+                  snap.vehicleKind !== 'plane' &&
+                  onVehicleHorn && (
+                    <button
+                      type="button"
+                      onClick={onVehicleHorn}
+                      className="px-2 py-1.5 text-[10px] font-bold bg-[#d98a2b] hover:bg-[#e59a3e] rounded text-[#111613] cursor-pointer"
+                      title="হর্ন বাজান (H)"
+                    >
+                      হর্ন
+                    </button>
+                  )}
                 <button type="button" onClick={onVehicleToggle} className="px-2.5 py-1.5 text-[10px] font-bold bg-[#dc4c3e] rounded text-white cursor-pointer">
                   নামুন
                 </button>
@@ -1182,16 +1505,16 @@ export function GameHud({
       {touchEnabled && snap.inVehicle && (
         <div className="pointer-events-none absolute inset-0 z-20">
           {/* Steering Left / Right */}
-          <div className="pointer-events-auto absolute left-6 bottom-12 flex items-center gap-3">
+          <div className="pointer-events-auto absolute left-3 bottom-3 flex items-center gap-2">
             <button
               type="button"
               onPointerDown={() => onTouchInput({ moveX: -1 })}
               onPointerUp={() => onTouchInput({ moveX: 0 })}
               onPointerCancel={() => onTouchInput({ moveX: 0 })}
               onPointerLeave={() => onTouchInput({ moveX: 0 })}
-              className="w-16 h-16 rounded-full bg-[#111613]/82 border-2 border-white/30 text-white flex items-center justify-center touch-none active:bg-[#d98a2b]/60"
+              className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-[#111613]/82 border-2 border-white/30 text-white flex items-center justify-center touch-none active:bg-[#d98a2b]/60"
             >
-              <ArrowLeft className="w-7 h-7" />
+              <ArrowLeft className="w-6 h-6" />
             </button>
             <button
               type="button"
@@ -1199,20 +1522,20 @@ export function GameHud({
               onPointerUp={() => onTouchInput({ moveX: 0 })}
               onPointerCancel={() => onTouchInput({ moveX: 0 })}
               onPointerLeave={() => onTouchInput({ moveX: 0 })}
-              className="w-16 h-16 rounded-full bg-[#111613]/82 border-2 border-white/30 text-white flex items-center justify-center touch-none active:bg-[#d98a2b]/60"
+              className="w-13 h-13 sm:w-15 sm:h-15 rounded-full bg-[#111613]/82 border-2 border-white/30 text-white flex items-center justify-center touch-none active:bg-[#d98a2b]/60"
             >
-              <ArrowRight className="w-7 h-7" />
+              <ArrowRight className="w-6 h-6" />
             </button>
           </div>
           {/* Brake / Gas */}
-          <div className="pointer-events-auto absolute right-6 bottom-12 flex items-center gap-3">
+          <div className="pointer-events-auto absolute right-3 bottom-3 flex items-center gap-2">
             <button
               type="button"
               onPointerDown={() => onTouchInput({ moveZ: 1 })}
               onPointerUp={() => onTouchInput({ moveZ: 0 })}
               onPointerCancel={() => onTouchInput({ moveZ: 0 })}
               onPointerLeave={() => onTouchInput({ moveZ: 0 })}
-              className="w-14 h-16 rounded-xl bg-[#dc4c3e]/80 border-2 border-white/30 text-white text-xs font-bold flex items-center justify-center touch-none"
+              className="w-12 h-13 sm:w-14 sm:h-15 rounded-xl bg-[#dc4c3e]/80 border-2 border-white/30 text-white text-[11px] font-bold flex items-center justify-center touch-none"
             >
               ব্রেক
             </button>
@@ -1222,7 +1545,7 @@ export function GameHud({
               onPointerUp={() => onTouchInput({ moveZ: 0 })}
               onPointerCancel={() => onTouchInput({ moveZ: 0 })}
               onPointerLeave={() => onTouchInput({ moveZ: 0 })}
-              className="w-16 h-20 rounded-xl bg-[#5aa66c]/85 border-2 border-white/30 text-white text-xs font-bold flex items-center justify-center touch-none"
+              className="w-13 h-16 sm:w-15 sm:h-18 rounded-xl bg-[#5aa66c]/85 border-2 border-white/30 text-white text-[11px] font-bold flex items-center justify-center touch-none"
             >
               গ্যাস
             </button>

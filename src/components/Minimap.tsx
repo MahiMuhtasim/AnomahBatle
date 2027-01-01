@@ -365,6 +365,14 @@ export function Minimap({ snap }: MinimapProps) {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('H', ex, ey + 0.5);
+      } else if (ent.kind === 'hotel') {
+        ctx.fillStyle = '#a855f7';
+        ctx.fillRect(ex - 4.8, ey - 4.8, 9.6, 9.6);
+        ctx.fillStyle = '#fde047';
+        ctx.font = 'bold 6.5px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('5★', ex, ey + 0.5);
       } else if (ent.kind === 'airdrop') {
         ctx.fillStyle = '#d98a2b';
         ctx.beginPath();

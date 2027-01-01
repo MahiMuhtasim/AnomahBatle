@@ -60,16 +60,16 @@ export const CHARACTERS: Record<CharacterId, CharacterDef> = {
 export const CHARACTER_ORDER: CharacterId[] = ['ranger', 'desert_fox', 'arctic', 'striker'];
 
 export const DEFAULT_HUD_LAYOUT: CustomHudLayout = {
-  joystick: { id: 'joystick', label: 'মুভ', xPct: 14, yPct: 68, scale: 1.0, opacity: 0.9 },
-  sprint: { id: 'sprint', label: 'দৌড়', xPct: 14, yPct: 37, scale: 0.92, opacity: 0.88 },
-  fire: { id: 'fire', label: 'ফায়ার', xPct: 86, yPct: 66, scale: 1.08, opacity: 0.94 },
-  ads: { id: 'ads', label: 'এইম', xPct: 92, yPct: 40, scale: 0.96, opacity: 0.9 },
-  jump: { id: 'jump', label: 'লাফ', xPct: 75, yPct: 46, scale: 0.92, opacity: 0.9 },
-  crouch: { id: 'crouch', label: 'বসুন', xPct: 74, yPct: 76, scale: 0.9, opacity: 0.88 },
-  reload: { id: 'reload', label: 'রিলোড', xPct: 84, yPct: 30, scale: 0.86, opacity: 0.86 },
-  drive: { id: 'drive', label: 'গাড়ি', xPct: 64, yPct: 66, scale: 0.88, opacity: 0.88 },
-  ping: { id: 'ping', label: 'পিং', xPct: 74, yPct: 26, scale: 0.82, opacity: 0.84 },
-  heal: { id: 'heal', label: 'হিল', xPct: 28, yPct: 74, scale: 0.86, opacity: 0.88 },
+  joystick: { id: 'joystick', label: 'মুভ', xPct: 12, yPct: 72, scale: 0.96, opacity: 0.9 },
+  sprint: { id: 'sprint', label: 'দৌড়', xPct: 12, yPct: 45, scale: 0.88, opacity: 0.88 },
+  fire: { id: 'fire', label: 'ফায়ার', xPct: 89, yPct: 70, scale: 1.04, opacity: 0.94 },
+  ads: { id: 'ads', label: 'এইম', xPct: 89, yPct: 45, scale: 0.9, opacity: 0.9 },
+  jump: { id: 'jump', label: 'লাফ', xPct: 77, yPct: 58, scale: 0.88, opacity: 0.9 },
+  crouch: { id: 'crouch', label: 'বসুন', xPct: 77, yPct: 77, scale: 0.86, opacity: 0.88 },
+  reload: { id: 'reload', label: 'রিলোড', xPct: 78, yPct: 43, scale: 0.84, opacity: 0.88 },
+  drive: { id: 'drive', label: 'গাড়ি', xPct: 67, yPct: 67, scale: 0.84, opacity: 0.88 },
+  ping: { id: 'ping', label: 'পিং', xPct: 68, yPct: 41, scale: 0.8, opacity: 0.84 },
+  heal: { id: 'heal', label: 'হিল', xPct: 24, yPct: 58, scale: 0.84, opacity: 0.88 },
 };
 
 export const WORLD_RADIUS = 230;
@@ -234,9 +234,9 @@ export const MAPS: Record<MapId, MapConfig> = {
     roadHex: 0x33373b,
     foliageBase: [0.16, 0.45, 0.16],
     riverEnabled: true,
-    riverAmp: 12,
+    riverAmp: 6.5,
     riverFreq: 0.01,
-    riverWidth: 28.0,
+    riverWidth: 17.5,
   },
 };
 

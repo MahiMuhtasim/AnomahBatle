@@ -26,7 +26,7 @@ import {
 
 const SETTINGS_KEY = 'anomah_war_settings_v1';
 const CHAR_KEY = 'anomah_war_character_v1';
-const HUD_LAYOUT_KEY = 'anomah_war_hud_layout_v2';
+const HUD_LAYOUT_KEY = 'anomah_war_hud_layout_v3';
 
 function loadSavedSettings(): GameSettings {
   try {
@@ -212,8 +212,16 @@ export default function App() {
 
   const handleRequestLandscape = async () => {
     try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
+      const rootEl = document.documentElement as HTMLElement & {
+        requestFullscreen?: (opts?: { navigationUI?: 'hide' | 'show' | 'auto' }) => Promise<void>;
+        webkitRequestFullscreen?: () => Promise<void>;
+      };
+      if (!document.fullscreenElement) {
+        if (typeof rootEl.requestFullscreen === 'function') {
+          await rootEl.requestFullscreen({ navigationUI: 'hide' });
+        } else if (typeof rootEl.webkitRequestFullscreen === 'function') {
+          await rootEl.webkitRequestFullscreen();
+        }
       }
       const orient = screen.orientation as unknown as { lock?: (mode: string) => Promise<void> };
       if (orient && typeof orient.lock === 'function') {
@@ -254,11 +262,17 @@ export default function App() {
   };
 
   const handleBeginMatchmaking = () => {
+    if (touchEnabled || isPortrait) {
+      void handleRequestLandscape();
+    }
     setMatchmakingSeconds(2);
     setMatchmakingActive(true);
   };
 
   const handleInstantDeploy = () => {
+    if (touchEnabled || isPortrait) {
+      void handleRequestLandscape();
+    }
     setMatchmakingActive(false);
     engineRef.current?.startMatch();
   };
@@ -375,38 +389,43 @@ export default function App() {
             onAdvanceStory={() => engineRef.current?.advanceStory()}
             onExitStory={() => engineRef.current?.exitStory()}
             onFlyVertical={(dir) => engineRef.current?.setFlyVerticalInput(dir)}
+            onToggleHolster={() => engineRef.current?.toggleHolster()}
+            onTogglePhone={() => engineRef.current?.setPhoneOpen(!snap.phoneOpen)}
+            onLetCompanionInside={() => engineRef.current?.letInvitedCompanionInside()}
+            onRelocateCompanionHere={() => engineRef.current?.relocateInvitedCompanionHere()}
+            onStartSuiteGather={() => engineRef.current?.startSuiteGatherSequence()}
+            onChooseSuiteFirstShower={(who) => engineRef.current?.chooseSuiteFirstShower(who)}
+            onCycleSuiteSofaLine={() => engineRef.current?.cycleSuiteSofaLine()}
+            onSelectSuiteOutfit={(idx) => engineRef.current?.selectSuiteOutfit(idx)}
+            onAdvanceSuiteGather={() => engineRef.current?.advanceSuiteGatherStage()}
+            onExitSuiteGather={() => engineRef.current?.exitSuiteGather(false)}
+            onVehicleHorn={() => engineRef.current?.triggerVehicleHorn()}
           />
         )}
 
-        {view === 'game' && !contextLost && snap && snap.isViceCity && snap.phase === 'playing' && !snap.storyActive && !snap.maternityCutsceneActive && (
-          <>
-            <div className="absolute left-3 bottom-3 z-30 flex items-center gap-1.5 pointer-events-auto">
-              <button
-                type="button"
-                onClick={() => engineRef.current?.toggleHolster()}
-                className={`px-2.5 py-1.5 rounded-md border text-[11px] font-semibold cursor-pointer backdrop-blur-sm ${
-                  snap.weaponHolstered
-                    ? 'bg-[#141d17]/85 border-emerald-400/35 text-emerald-200'
-                    : 'bg-amber-500/90 border-amber-300 text-[#111613]'
-                }`}
-              >
-                {snap.weaponHolstered ? 'হাত খালি (G)' : 'অস্ত্র রাখুন (G)'}
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.setPhoneOpen(!snap.phoneOpen)}
-                className="px-2.5 py-1.5 rounded-md border border-cyan-400/35 bg-[#0f1d24]/85 text-cyan-200 text-[11px] font-semibold cursor-pointer backdrop-blur-sm"
-              >
-                {(snap.ownedPhoneTier ?? 0) > 0 ? 'ফোন (M)' : 'ফোন (দোকানে কিনুন)'}
-              </button>
-              <div className="hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-black/55 border border-white/15 text-[10px] text-[#e2ebe5] backdrop-blur-sm tabular-nums">
-                <span className="text-amber-300">পকেট ৳{(snap.carriedCash ?? 0).toLocaleString()}/{(snap.pocketCap ?? 1000).toLocaleString()}</span>
-                <span className="text-rose-300">ইনজুরি {snap.injuryPct ?? 0}%</span>
-                <span className="text-emerald-300">এনার্জি {snap.energyPct ?? 100}%</span>
-                {snap.ambulanceActive && <span className="text-red-400 font-bold animate-pulse">অ্যাম্বুলেন্স আসছে</span>}
+        {view === 'game' && !contextLost && snap && snap.isViceCity && snap.homeActivity && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-40 flex justify-center px-3">
+            <div className="pointer-events-auto w-full max-w-md bg-[#111613]/88 border border-[#d98a2b]/55 rounded-xl px-4 py-2.5 backdrop-blur-md shadow-2xl space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-[#f4d08c] truncate">
+                  {snap.homeActivityLabel}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.exitHomeActivity(false)}
+                  className="shrink-0 px-2.5 py-1 text-[10px] font-bold bg-white/10 hover:bg-white/20 border border-white/20 rounded-md text-[#edf0ec] cursor-pointer"
+                >
+                  শেষ করুন
+                </button>
+              </div>
+              <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-[#d98a2b] via-[#f5c77e] to-[#4ade80] transition-all duration-150"
+                  style={{ width: `${snap.homeActivityProgressPct ?? 0}%` }}
+                />
               </div>
             </div>
-          </>
+          </div>
         )}
 
         {view === 'game' && !contextLost && snap && snap.isViceCity && (
@@ -429,6 +448,16 @@ export default function App() {
             onCallService={(s) => engineRef.current?.callEmergencyService(s)}
             onExportBackup={() => engineRef.current?.exportSaveBackupString() ?? ''}
             onImportBackup={(c) => engineRef.current?.importSaveBackupString(c) ?? false}
+            onBookHotelSuite={(r) => engineRef.current?.bookHotelSuite(r) ?? false}
+            onSelectHotelFloor={(f) => engineRef.current?.selectHotelFloor(f)}
+            onStartCompanionCall={(id) => engineRef.current?.startCompanionCall(id)}
+            onSendCompanionOffer={(amt) => engineRef.current?.sendCompanionHaggleOffer(amt)}
+            onAcceptCompanionAsk={() => engineRef.current?.acceptCompanionCurrentAsk()}
+            onSetCompanionDoor={(k) => engineRef.current?.setCompanionTargetDoor(k)}
+            onPayCompanion={(m) => engineRef.current?.confirmCompanionPayAndCome(m) ?? false}
+            onRelocateCompanionHere={() => engineRef.current?.relocateInvitedCompanionHere()}
+            onLetCompanionInside={() => engineRef.current?.letInvitedCompanionInside()}
+            onResetCompanionInvite={() => engineRef.current?.resetCompanionInvite()}
           />
         )}
 
